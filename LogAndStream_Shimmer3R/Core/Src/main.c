@@ -30,8 +30,11 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "FwUpdate/shimmer_fwu_image.h"
+#include "FwUpdate/shimmer_fwu_layout.h"
 #include "app_usbx_device.h"
 #include "hal_AudioRecorder.h"
+#include "hal_FwUpdate.h"
 #include "log_and_stream_globals.h"
 #include "shimmer_definitions.h"
 #include "shimmer_include.h"
@@ -74,6 +77,23 @@
  * this object across the .version section. */
 __attribute__((section(".version"), used)) const firmware_version_t fw_version_struct
     = { .major = FW_VERSION_MAJOR, .minor = FW_VERSION_MINOR, .patch = FW_VERSION_PATCH };
+
+/* DEV-699: the image header the boot stage and every host check. The build
+ * (makefile.targets, scripts/fwu_make_images.py) fills in the length and the
+ * CRC; until then they read 0xFFFFFFFF and the boot stage will not start the
+ * image. */
+__attribute__((section(".image_header"), used)) const fwu_image_header_t fwImageHeader = {
+  .magic = FWU_IMAGE_MAGIC,
+  .headerVersion = FWU_IMAGE_HEADER_VER,
+  .productId = FWU_PRODUCT_SHIMMER3R,
+  .verMajor = FW_VERSION_MAJOR,
+  .verMinor = FW_VERSION_MINOR,
+  .verPatch = FW_VERSION_PATCH,
+  .imageLength = 0xFFFFFFFFUL,
+  .imageCrc32 = 0xFFFFFFFFUL,
+  .linkAddress = FWU_APP_ADDR,
+  .reserved = { 0xFFFFFFFFUL, 0xFFFFFFFFUL },
+};
 
 volatile uint32_t time_start, time_end, time_diff;
 
@@ -496,6 +516,9 @@ int main(void)
     /* DEV-699: every pass of the main loop feeds the watchdog. A task that
      * never returns stops the passes, and the chip resets. */
     petWatchdog();
+    /* DEV-699: tells the boot stage once the firmware has been healthy for
+     * a while */
+    FwUpdate_onMainLoopPass();
 
     /* Let USBX progress enumeration/state machine */
     if (USBX_IsInitialised())

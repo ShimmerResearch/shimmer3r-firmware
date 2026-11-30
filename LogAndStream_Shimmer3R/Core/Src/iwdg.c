@@ -20,6 +20,8 @@
 /* Includes ------------------------------------------------------------------*/
 #include "iwdg.h"
 
+#include "FwUpdate/shimmer_fwu_handoff.h"
+
 /* USER CODE BEGIN 0 */
 
 /* DEV-699: how the watchdog is fed.
@@ -47,6 +49,7 @@
 #define WATCHDOG_DELAY_STEP_MS        100U /* longest wait between feeds */
 
 static volatile uint8_t watchdogLongOpDepth = 0U;
+static volatile uint32_t watchdogSeconds = 0U;
 static uint32_t watchdogResetCause = 0U;
 
 /* USER CODE END 0 */
@@ -109,6 +112,14 @@ void petWatchdog(void)
 void Watchdog_onLedBlinkTick(void)
 {
   static uint8_t ticks = 0U;
+  bool second = false;
+
+  if (++ticks >= WATCHDOG_MAIN_LOOP_WAKE_TICKS)
+  {
+    ticks = 0U;
+    watchdogSeconds++;
+    second = true;
+  }
 
   if (watchdogLongOpDepth != 0U)
   {
@@ -116,9 +127,8 @@ void Watchdog_onLedBlinkTick(void)
     return;
   }
 
-  if (++ticks >= WATCHDOG_MAIN_LOOP_WAKE_TICKS)
+  if (second)
   {
-    ticks = 0U;
     /* Return to thread mode after this interrupt instead of sleeping again,
      * so the main loop makes one pass and feeds the watchdog. The idle
      * sleep sets sleep-on-exit again before it next sleeps. */
@@ -160,10 +170,27 @@ void Watchdog_delayMs(uint32_t delayMs)
  * reported on its own (DEV-320). Call once, first thing in main(). */
 void Watchdog_captureResetCause(void)
 {
+  /* DEV-699: the boot stage reads and clears the flags before the firmware
+   * runs, and passes them on in SRAM4 */
+  volatile fwu_handoff_t *h = FWU_HANDOFF;
+
+  SET_BIT(RCC->AHB3ENR, RCC_AHB3ENR_SRAM4EN);
+  (void) RCC->AHB3ENR;
+  if (ShimFwu_handoffValid(h))
+  {
+    watchdogResetCause = h->resetCause;
+    return;
+  }
   watchdogResetCause = RCC->CSR
       & (RCC_CSR_OBLRSTF | RCC_CSR_PINRSTF | RCC_CSR_BORRSTF | RCC_CSR_SFTRSTF
           | RCC_CSR_IWDGRSTF | RCC_CSR_WWDGRSTF | RCC_CSR_LPWRRSTF);
   SET_BIT(RCC->CSR, RCC_CSR_RMVF);
+}
+
+/* Whole seconds of LED blink ticks since the blink timer started */
+uint32_t Watchdog_secondsSinceStart(void)
+{
+  return watchdogSeconds;
 }
 
 uint32_t Watchdog_getResetCause(void)

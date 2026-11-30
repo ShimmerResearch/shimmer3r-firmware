@@ -55,18 +55,27 @@ jobs:
           project-path: .
           project-target: '${{ env.PROJECT_DIR }}/${{ env.BUILD_CONFIG }}'
 
-      - name: Check the image was produced
+      # DEV-699: the boot stage comes out of the same build (makefile.targets);
+      # stamping the firmware and combining the two runs here
+      - name: Check the images were produced
         run: |
           set -euo pipefail
-          HEX="$PROJECT_DIR/$BUILD_CONFIG/$PROJECT_DIR.hex"
-          [ -f "$HEX" ] || { echo "::error::$HEX was not produced"; exit 1; }
-          ls -l "$HEX"
+          OUT="$PROJECT_DIR/$BUILD_CONFIG"
+          HEX="$OUT/$PROJECT_DIR.hex"
+          BOOT_HEX="$OUT/BootStage/BootStage_Shimmer3R.hex"
+          for f in "$HEX" "$BOOT_HEX"; do
+            [ -f "$f" ] || { echo "::error::$f was not produced"; exit 1; }
+          done
+          mkdir -p images
+          python3 scripts/fwu_make_images.py --app "$HEX" --boot "$BOOT_HEX"             --out-dir images --name "$PROJECT_DIR"
           {
             echo "### Shimmer3R $BUILD_CONFIG build"
             echo ""
             echo "| Image | Bytes | SHA-256 |"
             echo "|---|---|---|"
-            echo "| \`$(basename "$HEX")\` | $(stat -c%s "$HEX") | \`$(sha256sum "$HEX" | cut -d' ' -f1)\` |"
+            for f in images/*.hex; do
+              echo "| \`$(basename "$f")\` | $(stat -c%s "$f") | \`$(sha256sum "$f" | cut -d' ' -f1)\` |"
+            done
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload image
@@ -74,5 +83,5 @@ jobs:
         with:
           overwrite: true  # a re-run uploads under the same name
           name: firmware-hex-${{ github.sha }}
-          path: ${{ env.PROJECT_DIR }}/${{ env.BUILD_CONFIG }}/${{ env.PROJECT_DIR }}.hex
+          path: images/*.hex
           retention-days: 14

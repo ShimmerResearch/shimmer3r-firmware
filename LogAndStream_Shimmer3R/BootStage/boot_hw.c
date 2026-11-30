@@ -1,0 +1,343 @@
+/*
+ * boot_hw.c
+ *
+ * DEV-699 boot stage: pins, tick, CRC peripheral, flash, watchdog and the
+ * low-power wait, at register level. The core runs on the reset clock (MSIS
+ * 4 MHz) throughout.
+ *
+ * Not bench-tested yet. Points to confirm against RM0456 are marked RM0456.
+ */
+
+#include "boot_hw.h"
+
+#include <string.h>
+
+#include "FwUpdate/shimmer_fwu_image.h"
+#include "FwUpdate/shimmer_fwu_layout.h"
+#include "stm32u5xx.h"
+
+#define BOOT_CORE_HZ    4000000UL /* MSIS at reset */
+
+#define PIN_DOCK_DETECT 1U /* PA1, high when docked (Board_isDocked()) */
+#define PIN_USER_BTN    6U /* PA6, high when pressed, needs a pull-down */
+#define PIN_USB_VBUS    9U /* PA9, high with USB power */
+
+#define FLASH_KEY1      0x45670123UL
+#define FLASH_KEY2      0xCDEF89ABUL
+#define FLASH_ERRORS                                         \
+  (FLASH_NSSR_OPERR | FLASH_NSSR_PROGERR | FLASH_NSSR_WRPERR \
+      | FLASH_NSSR_PGAERR | FLASH_NSSR_SIZERR | FLASH_NSSR_PGSERR)
+#define FLASH_BANK2_ADDR 0x08200000UL
+
+volatile bool BootHw_flashReadError;
+static bool crcPeripheralOk;
+static bool flashVoltageSet;
+
+/* ---- pins and tick -------------------------------------------------------- */
+
+static void pinInput(uint32_t pin, uint32_t pull)
+{
+  GPIOA->PUPDR = (GPIOA->PUPDR & ~(3UL << (pin * 2U))) | (pull << (pin * 2U));
+  GPIOA->MODER &= ~(3UL << (pin * 2U)); /* 00 = input */
+}
+
+static void pinReset(uint32_t pin)
+{
+  GPIOA->MODER |= (3UL << (pin * 2U)); /* 11 = analog, the reset state */
+  GPIOA->PUPDR &= ~(3UL << (pin * 2U));
+}
+
+void BootHw_delayMs(uint32_t ms)
+{
+  while (ms-- != 0U)
+  {
+    while ((SysTick->CTRL & SysTick_CTRL_COUNTFLAG_Msk) == 0U)
+    {
+    }
+  }
+}
+
+bool BootHw_isDocked(void)
+{
+  return (GPIOA->IDR & (1UL << PIN_DOCK_DETECT)) != 0U;
+}
+
+bool BootHw_isUsbPowered(void)
+{
+  return (GPIOA->IDR & (1UL << PIN_USB_VBUS)) != 0U;
+}
+
+bool BootHw_isButtonPressed(void)
+{
+  return (GPIOA->IDR & (1UL << PIN_USER_BTN)) != 0U;
+}
+
+bool BootHw_buttonHeldMs(uint32_t ms)
+{
+  for (uint32_t t = 0U; t < ms; t += 100U)
+  {
+    if (!BootHw_isButtonPressed())
+    {
+      return false;
+    }
+    BootHw_delayMs(100U);
+  }
+  return BootHw_isButtonPressed();
+}
+
+/* ---- CRC ------------------------------------------------------------------ */
+
+static void crcStart(void)
+{
+  CRC->INIT = 0xFFFFFFFFUL;
+  CRC->POL = 0x04C11DB7UL;
+  /* reflected in by word (REV_IN = 11) and out: the zlib CRC-32 over a
+   * little-endian byte stream fed a word at a time */
+  CRC->CR = CRC_CR_REV_IN_Msk | CRC_CR_REV_OUT_Msk | CRC_CR_RESET_Msk;
+}
+
+static uint32_t crcFinish(void)
+{
+  return ~CRC->DR;
+}
+
+static bool hwImageCrc(uint32_t addr, uint32_t length, uint32_t *crc)
+{
+  const uint32_t field = addr + FWU_IMAGE_HEADER_OFFSET + 16U; /* offset of imageCrc32 */
+
+  BootHw_flashReadError = false;
+  crcStart();
+  for (uint32_t a = addr; a < addr + length; a += 4U)
+  {
+    CRC->DR = (a == field) ? 0xFFFFFFFFUL : *(volatile const uint32_t *) a;
+  }
+  *crc = crcFinish();
+  return !BootHw_flashReadError;
+}
+
+static void crcSelfTest(void)
+{
+  static const uint8_t vector[8] = { '1', '2', '3', '4', '5', '6', '7', '8' };
+  uint32_t w0;
+  uint32_t w1;
+
+  memcpy(&w0, &vector[0], 4U);
+  memcpy(&w1, &vector[4], 4U);
+  crcStart();
+  CRC->DR = w0;
+  CRC->DR = w1;
+  crcPeripheralOk = (crcFinish() == ShimFwu_crc32(0U, vector, sizeof(vector)));
+}
+
+bool BootHw_imageCrc(uint32_t addr, uint32_t length, uint32_t *crc)
+{
+  if (crcPeripheralOk)
+  {
+    return hwImageCrc(addr, length, crc);
+  }
+  BootHw_flashReadError = false;
+  *crc = ShimFwu_imageCrc((const uint8_t *) addr, length);
+  return !BootHw_flashReadError;
+}
+
+/* ---- init ----------------------------------------------------------------- */
+
+void BootHw_init(void)
+{
+  RCC->AHB2ENR1 |= RCC_AHB2ENR1_GPIOAEN;
+  RCC->AHB1ENR |= RCC_AHB1ENR_CRCEN;
+  RCC->AHB3ENR |= RCC_AHB3ENR_SRAM4EN | RCC_AHB3ENR_PWREN;
+  (void) RCC->AHB3ENR; /* let the enables land */
+
+  pinInput(PIN_DOCK_DETECT, 0U);
+  pinInput(PIN_USB_VBUS, 0U);
+  pinInput(PIN_USER_BTN, 2U); /* pull-down */
+
+  SysTick->LOAD = (BOOT_CORE_HZ / 1000UL) - 1UL;
+  SysTick->VAL = 0U;
+  SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_ENABLE_Msk;
+
+  BootHw_delayMs(2U); /* pins settle */
+  crcSelfTest();
+}
+
+void BootHw_deinit(void)
+{
+  SysTick->CTRL = 0U;
+  SysTick->VAL = 0U;
+  pinReset(PIN_DOCK_DETECT);
+  pinReset(PIN_USB_VBUS);
+  pinReset(PIN_USER_BTN);
+  CRC->CR = CRC_CR_RESET_Msk;
+  RCC->AHB1ENR &= ~RCC_AHB1ENR_CRCEN;
+  for (uint32_t i = 0U; i < 8U; i++)
+  {
+    NVIC->ICER[i] = 0xFFFFFFFFUL;
+    NVIC->ICPR[i] = 0xFFFFFFFFUL;
+  }
+  /* SRAM4 stays clocked: the firmware reads the hand-off block from it */
+}
+
+/* ---- flash ---------------------------------------------------------------- */
+
+/* RM0456: whether program and erase are allowed in voltage range 4, the reset
+ * range, is to be confirmed. Range 3 is set before the first write either way. */
+static void flashVoltage(void)
+{
+  if (!flashVoltageSet)
+  {
+    PWR->VOSR = (PWR->VOSR & ~PWR_VOSR_VOS_Msk) | PWR_VOSR_VOS_0; /* range 3 */
+    while ((PWR->VOSR & PWR_VOSR_VOSRDY) == 0U)
+    {
+    }
+    flashVoltageSet = true;
+  }
+}
+
+static bool writable(uint32_t addr, uint32_t len)
+{
+  uint32_t end = addr + len;
+
+  return (addr >= FWU_APP_ADDR && end <= FWU_APP_ADDR + FWU_APP_SLOT_SIZE)
+      || (addr >= FWU_STATUS_PAGE1_ADDR && end <= FWU_STATUS_PAGE2_ADDR + FWU_FLASH_PAGE_SIZE);
+}
+
+static void flashUnlock(void)
+{
+  flashVoltage();
+  if ((FLASH->NSCR & FLASH_NSCR_LOCK) != 0U)
+  {
+    FLASH->NSKEYR = FLASH_KEY1;
+    FLASH->NSKEYR = FLASH_KEY2;
+  }
+}
+
+static bool flashWait(void)
+{
+  while ((FLASH->NSSR & (FLASH_NSSR_BSY | FLASH_NSSR_WDW)) != 0U)
+  {
+  }
+  uint32_t errors = FLASH->NSSR & FLASH_ERRORS;
+  FLASH->NSSR = errors | FLASH_NSSR_EOP; /* write 1 to clear */
+  return errors == 0U;
+}
+
+static bool flashRead(uint32_t addr, void *dst, uint32_t len)
+{
+  BootHw_flashReadError = false;
+  memcpy(dst, (const void *) addr, len);
+  __DSB();
+  return !BootHw_flashReadError;
+}
+
+static bool flashWrite16(uint32_t addr, const void *src)
+{
+  uint32_t words[4];
+
+  if (!writable(addr, 16U) || (addr % 16U) != 0U)
+  {
+    return false;
+  }
+  memcpy(words, src, sizeof(words));
+  flashUnlock();
+  FLASH->NSCR = FLASH_NSCR_PG;
+  for (uint32_t i = 0U; i < 4U; i++)
+  {
+    ((volatile uint32_t *) addr)[i] = words[i];
+  }
+  bool ok = flashWait();
+  FLASH->NSCR &= ~FLASH_NSCR_PG;
+  return ok;
+}
+
+static bool flashErasePage(uint32_t addr)
+{
+  if (!writable(addr, FWU_FLASH_PAGE_SIZE) || (addr % FWU_FLASH_PAGE_SIZE) != 0U)
+  {
+    return false;
+  }
+  bool bank2 = addr >= FLASH_BANK2_ADDR;
+  uint32_t page = (addr - (bank2 ? FLASH_BANK2_ADDR : FLASH_BASE)) / FWU_FLASH_PAGE_SIZE;
+
+  flashUnlock();
+  FLASH->NSCR = FLASH_NSCR_PER | (page << FLASH_NSCR_PNB_Pos)
+      | (bank2 ? FLASH_NSCR_BKER : 0U);
+  FLASH->NSCR |= FLASH_NSCR_STRT;
+  bool ok = flashWait();
+  FLASH->NSCR &= ~(FLASH_NSCR_PER | FLASH_NSCR_PNB_Msk | FLASH_NSCR_BKER);
+  return ok;
+}
+
+const fwu_flash_ops_t BootHw_flashOps = { flashRead, flashWrite16, flashErasePage };
+
+bool BootHw_copyToApp(uint32_t from, uint32_t length, uint32_t expectCrc)
+{
+  uint8_t quad[16];
+  uint32_t crc;
+
+  if (length > FWU_IMAGE_MAX_BYTES || (length % 16U) != 0U)
+  {
+    return false;
+  }
+  for (uint32_t off = 0U; off < length; off += FWU_FLASH_PAGE_SIZE)
+  {
+    if (!flashErasePage(FWU_APP_ADDR + off))
+    {
+      return false;
+    }
+  }
+  for (uint32_t off = 0U; off < length; off += 16U)
+  {
+    if (!flashRead(from + off, quad, sizeof(quad)) || !flashWrite16(FWU_APP_ADDR + off, quad))
+    {
+      return false;
+    }
+  }
+  return BootHw_imageCrc(FWU_APP_ADDR, length, &crc) && crc == expectCrc;
+}
+
+/* ---- watchdog and the low-power wait -------------------------------------- */
+
+void BootHw_startWatchdog(void)
+{
+  if ((DCB->DHCSR & DCB_DHCSR_C_DEBUGEN_Msk) != 0U)
+  {
+    DBGMCU->APB1FZR1 |= DBGMCU_APB1FZR1_DBG_IWDG_STOP;
+  }
+  IWDG->KR = 0xCCCCU; /* start */
+  IWDG->KR = 0x5555U; /* unlock PR and RLR */
+  IWDG->PR = 7U;      /* /512: 32 kHz / 512 x 4096 = about 65 s */
+  IWDG->RLR = 4095U;
+  while (IWDG->SR != 0U)
+  {
+  }
+  IWDG->KR = 0xAAAAU; /* reload */
+}
+
+void BootHw_waitForPowerThenReset(void)
+{
+  const uint32_t lines
+      = (1UL << PIN_DOCK_DETECT) | (1UL << PIN_USER_BTN) | (1UL << PIN_USB_VBUS);
+
+  /* EXTICR selects port A (0) for lines 1, 6 and 9 */
+  EXTI->EXTICR[0] &= ~(0xFFUL << 8U);
+  EXTI->EXTICR[1] &= ~(0xFFUL << 16U);
+  EXTI->EXTICR[2] &= ~(0xFFUL << 8U);
+  EXTI->RTSR1 |= lines;
+  EXTI->RPR1 = lines;
+  EXTI->IMR1 |= lines;
+  NVIC_EnableIRQ(EXTI1_IRQn);
+  NVIC_EnableIRQ(EXTI6_IRQn);
+  NVIC_EnableIRQ(EXTI9_IRQn);
+
+  /* interrupts stay masked: a pending one still ends WFI, and nothing runs */
+  if (!BootHw_isDocked() && !BootHw_isUsbPowered() && !BootHw_isButtonPressed())
+  {
+    SysTick->CTRL = 0U;
+    PWR->CR1 &= ~PWR_CR1_LPMS_Msk; /* Stop 0. RM0456: which Stop level keeps these lines */
+    SCB->SCR |= SCB_SCR_SLEEPDEEP_Msk;
+    __DSB();
+    __WFI();
+  }
+  NVIC_SystemReset();
+}

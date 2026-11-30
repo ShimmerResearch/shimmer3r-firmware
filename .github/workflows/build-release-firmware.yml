@@ -127,18 +127,26 @@ jobs:
           project-path: .
           project-target: '${{ env.PROJECT_DIR }}'
 
-      - name: Find and copy hex file
+      # DEV-699: two images. The combined one (boot stage + firmware) keeps the
+      # name releases have always used, so the dock, ST's DFU and the factory
+      # flash a complete unit; _update.hex is the firmware alone, for updates.
+      # The project's build (makefile.targets) makes the boot stage; the
+      # stamping runs here, where Python is certainly present.
+      - name: Find and copy hex files
         run: |
           set -euo pipefail
           mkdir -p build
-          HEX_PATH="${{ env.PROJECT_DIR }}/$BUILD_MODE/${{ env.PROJECT_DIR }}.hex"
-
-          if [ -f "$HEX_PATH" ]; then
-            cp "$HEX_PATH" build/${{ env.TAG_PREFIX }}${{ steps.get_version.outputs.version }}.hex
-          else
-            echo "No .hex file found in $BUILD_MODE folder."
-            exit 1
-          fi
+          OUT="${{ env.PROJECT_DIR }}/$BUILD_MODE"
+          APP_HEX="$OUT/${{ env.PROJECT_DIR }}.hex"
+          BOOT_HEX="$OUT/BootStage/BootStage_Shimmer3R.hex"
+          for f in "$APP_HEX" "$BOOT_HEX"; do
+            [ -f "$f" ] || { echo "::error::$f was not produced"; exit 1; }
+          done
+          python3 scripts/fwu_make_images.py --app "$APP_HEX" --boot "$BOOT_HEX"             --out-dir build --name "${{ env.PROJECT_DIR }}"
+          NAME="${{ env.TAG_PREFIX }}${{ steps.get_version.outputs.version }}"
+          mv "build/${{ env.PROJECT_DIR }}_combined.hex" "build/$NAME.hex"
+          mv "build/${{ env.PROJECT_DIR }}_update.hex" "build/${NAME}_update.hex"
+          ls -l build
 
       - name: Commit version bump
         if: ${{ github.ref_type == 'branch' && !inputs.dry_run }}
