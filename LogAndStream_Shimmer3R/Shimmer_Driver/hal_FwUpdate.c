@@ -38,8 +38,9 @@ static bool flashRead(uint32_t addr, void *dst, uint32_t len)
   if (icacheStale)
   {
     /* the instruction cache also serves data reads of flash: drop lines
-     * filled before the last erase or write. RM0456: confirm what the cache
-     * needs around a write to the other bank. */
+     * filled before the last erase or write, so the CRC check reads what is
+     * really in bank 2. Kept by decision (30 November 2026) rather than
+     * looked up in RM0456: it costs one invalidate per read after a write. */
     (void) HAL_ICACHE_Invalidate();
     icacheStale = false;
   }

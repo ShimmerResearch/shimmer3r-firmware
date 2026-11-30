@@ -334,7 +334,7 @@ void BootHw_waitForPowerThenReset(void)
   if (!BootHw_isDocked() && !BootHw_isUsbPowered() && !BootHw_isButtonPressed())
   {
     SysTick->CTRL = 0U;
-    PWR->CR1 &= ~PWR_CR1_LPMS_Msk; /* Stop 0. RM0456: which Stop level keeps these lines */
+    PWR->CR1 &= ~PWR_CR1_LPMS_Msk; /* Stop 0, kept by decision: any of these lines wakes it */
     SCB->SCR |= SCB_SCR_SLEEPDEEP_Msk;
     __DSB();
     __WFI();
