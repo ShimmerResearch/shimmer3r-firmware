@@ -97,6 +97,8 @@ require      "$B/FATFS/Target/sd_diskio.c" "petWatchdog(); /* DEV-699 */" "DEV-6
 require      "$B/Core/Src/system_stm32u5xx.c" "0x00008000UL" "DEV-699 vector table behind the boot stage"
 require      "$B/Core/Src/main.c"    "FwUpdate_onMainLoopPass();"   "DEV-699 tells the boot stage the firmware got healthy"
 require      "$B/Core/Src/main.c"    "section(\".image_header\")"  "DEV-699 image header the boot stage checks"
+require      "$B/Core/Src/stm32u5xx_it.c" "FwUpdate_handleFlashEccNmi()" "DEV-699 a torn flash write does not hang the firmware"
+require      "$B/Core/Src/main.c"    "FwUpdate_init();"             "DEV-699 update session started before commands arrive"
 require      "$B/Core/Src/sdmmc.c"   "hsd1.Instance = NULL"          "hot-swap tolerance, no Error_Handler() on SD init"
 require      "$B/Core/Src/sdmmc.c"   "hsd1.Init.ClockDiv = 1;"       "DEV-1390 24 MHz while the card is in Default Speed (25 MHz max)"
 require      "$B/Core/Src/sdmmc.c"   "(void) SD_enterHighSpeed();"   "DEV-1390 48 MHz only after the card switches to High Speed"

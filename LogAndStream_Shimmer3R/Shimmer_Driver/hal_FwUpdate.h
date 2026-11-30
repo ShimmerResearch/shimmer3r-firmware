@@ -1,18 +1,31 @@
 /*
  * hal_FwUpdate.h
  *
- * DEV-699: the firmware's side of the boot stage (log-and-stream-common
- * docs/SHIMMER3R_FIRMWARE_UPDATE.md). For now, telling the boot stage the
- * firmware got healthy; the update session joins it later.
+ * DEV-699: the firmware's side of the boot stage and of an update
+ * (log-and-stream-common docs/SHIMMER3R_FIRMWARE_UPDATE.md). It gives the
+ * shared update session (FwUpdate/shimmer_fwu_session.c) its flash, battery
+ * and reset, and tells the boot stage when the firmware has proved healthy.
  */
 
 #ifndef HAL_FWUPDATE_H
 #define HAL_FWUPDATE_H
 
+#include <stdbool.h>
+
 /* Seconds of main-loop running after which the firmware counts as healthy */
 #define FWU_HEALTHY_AFTER_S 10U
 
+/* Once, early in start-up, before any command can arrive */
+void FwUpdate_init(void);
+
 /* Call on every pass of the main loop */
 void FwUpdate_onMainLoopPass(void);
+
+/* Ask the boot stage for ST's system bootloader and reset (command 0x09, the
+ * button hold). The boot stage enters it only with USB power or docked. */
+void FwUpdate_requestStBootloader(void);
+
+/* The NMI handler calls this; true if it was a flash read error, now noted */
+bool FwUpdate_handleFlashEccNmi(void);
 
 #endif /* HAL_FWUPDATE_H */

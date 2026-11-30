@@ -165,6 +165,9 @@ void Init()
 {
   LogAndStream_init();
 
+  /* DEV-699: the update session, before any command can arrive */
+  FwUpdate_init();
+
   /* DEV-866: report the LSE drive strength the boot bring-up applied. Done
    * here rather than in Lse_bringUp() because that runs before the core
    * clock is configured (SWV output there is dropped); by Init() the clock is

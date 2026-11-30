@@ -21,6 +21,7 @@
 #include "FwUpdate/shimmer_fwu_image.h"
 #include "FwUpdate/shimmer_fwu_layout.h"
 #include "FwUpdate/shimmer_fwu_records.h"
+#include "FwUpdate/shimmer_fwu_session.h"
 #include "boot_hw.h"
 #include "stm32u5xx.h"
 
@@ -43,17 +44,41 @@ void NMI_Handler(void);
 void Fault_Handler(void);
 static void boot_main(void) __attribute__((noreturn));
 
-/* Core exceptions only: interrupts stay masked for the whole boot stage */
-__attribute__((section(".isr_vector"), used)) static void (*const vectors[16])(void) = {
-  (void (*)(void)) & _estack, Reset_Handler, NMI_Handler, Fault_Handler, /* HardFault */
-  Fault_Handler,          /* MemManage */
-  Fault_Handler,          /* BusFault */
-  Fault_Handler,          /* UsageFault */
-  Fault_Handler,          /* SecureFault */
-  0, 0, 0, Fault_Handler, /* SVCall */
-  Fault_Handler,          /* DebugMonitor */
-  0, Fault_Handler,       /* PendSV */
-  Fault_Handler,          /* SysTick */
+/* The boot stage's own version, reported to hosts by the firmware's
+ * capability reply. Change it whenever the boot stage changes. */
+#define BOOT_STAGE_VERSION 1U
+
+/* The vector table, then the version marker at FWU_BOOT_VERSION_ADDR
+ * (0x08000040), in one object so the linker cannot separate them. Core
+ * exceptions only: interrupts stay masked for the whole boot stage. */
+typedef struct
+{
+  void (*vectors[16])(void);
+  uint32_t versionMagic;
+  uint32_t version;
+} boot_vector_block_t;
+
+__attribute__((section(".isr_vector"), used)) static const boot_vector_block_t bootVectors = {
+  .vectors = {
+      (void (*)(void)) & _estack,
+      Reset_Handler,
+      NMI_Handler,
+      Fault_Handler, /* HardFault */
+      Fault_Handler, /* MemManage */
+      Fault_Handler, /* BusFault */
+      Fault_Handler, /* UsageFault */
+      Fault_Handler, /* SecureFault */
+      0,
+      0,
+      0,
+      Fault_Handler, /* SVCall */
+      Fault_Handler, /* DebugMonitor */
+      0,
+      Fault_Handler, /* PendSV */
+      Fault_Handler, /* SysTick */
+  },
+  .versionMagic = FWU_BOOT_VERSION_MAGIC,
+  .version = BOOT_STAGE_VERSION,
 };
 
 static fwu_store_t store;
