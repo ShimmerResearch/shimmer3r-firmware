@@ -6,6 +6,7 @@
 
 #include "hal_FwUpdate.h"
 
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -18,6 +19,12 @@
 #include "stm32u5xx_hal.h"
 
 #define FLASH_BANK2_ADDR 0x08200000UL
+
+_Static_assert(FWU_HANDOFF_ADDR == TAMP_BASE + offsetof(TAMP_TypeDef, BKP24R),
+    "hand-off block must start at TAMP_BKP24R");
+_Static_assert(FWU_HANDOFF_ADDR + sizeof(fwu_handoff_t)
+        == TAMP_BASE + offsetof(TAMP_TypeDef, BKP31R) + 4U,
+    "hand-off block must end at TAMP_BKP31R");
 
 static volatile bool flashReadError;
 static bool icacheStale;
@@ -143,12 +150,21 @@ void FwUpdate_init(void)
   ShimFwu_sessionInit(&platform);
 }
 
+volatile fwu_handoff_t *FwUpdate_handoff(void)
+{
+  /* SystemClock_Config() turns the write access on too (HAL_PWR_EnableBkUpAccess)
+   * and leaves it on; this covers the reads before it and any later change */
+  SET_BIT(RCC->AHB3ENR, RCC_AHB3ENR_PWREN);
+  SET_BIT(RCC->APB3ENR, RCC_APB3ENR_RTCAPBEN);
+  (void) RCC->APB3ENR;
+  SET_BIT(PWR->DBPR, PWR_DBPR_DBP);
+  return FWU_HANDOFF;
+}
+
 void FwUpdate_requestStBootloader(void)
 {
-  volatile fwu_handoff_t *h = FWU_HANDOFF;
+  volatile fwu_handoff_t *h = FwUpdate_handoff();
 
-  SET_BIT(RCC->AHB3ENR, RCC_AHB3ENR_SRAM4EN);
-  (void) RCC->AHB3ENR;
   if (!ShimFwu_handoffValid(h))
   {
     h->resetCause = 0U;
@@ -190,7 +206,7 @@ void FwUpdate_onMainLoopPass(void)
 
   healthy = true;
   /* the boot stage counts starts in a row that never got this far */
-  volatile fwu_handoff_t *h = FWU_HANDOFF;
+  volatile fwu_handoff_t *h = FwUpdate_handoff();
   if (ShimFwu_handoffValid(h))
   {
     h->failedStarts = 0U;

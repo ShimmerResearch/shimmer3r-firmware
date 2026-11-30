@@ -13,7 +13,8 @@
 
 #include "FwUpdate/shimmer_fwu_records.h"
 
-/* Clocks for GPIOA, CRC and SRAM4; the three pins as inputs; a 1 ms tick */
+/* Clocks for GPIOA and CRC, access to the RTC backup registers (hand-off
+ * block); the three pins as inputs; a 1 ms tick */
 void BootHw_init(void);
 /* Undoes BootHw_init(): pins, tick, CRC, NVIC back to their reset state */
 void BootHw_deinit(void);

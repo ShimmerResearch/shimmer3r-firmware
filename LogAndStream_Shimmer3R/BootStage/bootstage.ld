@@ -1,7 +1,7 @@
 /*
  * DEV-699 boot stage linker script. The boot stage owns the first 32 KB of
- * flash (FWU_BOOT_STAGE_SIZE) and runs from the start of SRAM1. It never
- * touches SRAM4, where the hand-off block lives.
+ * flash (FWU_BOOT_STAGE_SIZE) and runs from the start of SRAM1. The hand-off
+ * block is in the RTC backup registers, not RAM.
  */
 
 ENTRY(Reset_Handler)

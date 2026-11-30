@@ -21,6 +21,7 @@
 #include "iwdg.h"
 
 #include "FwUpdate/shimmer_fwu_handoff.h"
+#include "hal_FwUpdate.h"
 
 /* USER CODE BEGIN 0 */
 
@@ -171,11 +172,9 @@ void Watchdog_delayMs(uint32_t delayMs)
 void Watchdog_captureResetCause(void)
 {
   /* DEV-699: the boot stage reads and clears the flags before the firmware
-   * runs, and passes them on in SRAM4 */
-  volatile fwu_handoff_t *h = FWU_HANDOFF;
+   * runs, and passes them on in the RTC backup registers */
+  volatile fwu_handoff_t *h = FwUpdate_handoff();
 
-  SET_BIT(RCC->AHB3ENR, RCC_AHB3ENR_SRAM4EN);
-  (void) RCC->AHB3ENR;
   if (ShimFwu_handoffValid(h))
   {
     watchdogResetCause = h->resetCause;

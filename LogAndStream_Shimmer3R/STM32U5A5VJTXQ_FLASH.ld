@@ -45,9 +45,7 @@ _Min_Stack_Size = 0x4000; /* required amount of stack */
 MEMORY
 {
   RAM   (xrw) : ORIGIN = 0x20000000, LENGTH = 2496K
-  /* DEV-699: the last 32 bytes of SRAM4 are the boot stage hand-off block
-   * (log-and-stream-common FwUpdate/shimmer_fwu_handoff.h) */
-  SRAM4 (xrw) : ORIGIN = 0x28000000, LENGTH = 16K - 32
+  SRAM4 (xrw) : ORIGIN = 0x28000000, LENGTH = 16K
   /* DEV-699: the firmware runs behind the 32 KB boot stage, and may use
    * 1000 KB, the size of a holding area (FwUpdate/shimmer_fwu_layout.h).
    * An image that grows past that fails here, at link time. */

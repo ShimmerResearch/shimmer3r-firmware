@@ -12,6 +12,8 @@
 
 #include <stdbool.h>
 
+#include "FwUpdate/shimmer_fwu_handoff.h"
+
 /* Seconds of main-loop running after which the firmware counts as healthy */
 #define FWU_HEALTHY_AFTER_S 10U
 
@@ -24,6 +26,10 @@ void FwUpdate_onMainLoopPass(void);
 /* Ask the boot stage for ST's system bootloader and reset (command 0x09, the
  * button hold). The boot stage enters it only with USB power or docked. */
 void FwUpdate_requestStBootloader(void);
+
+/* The hand-off block shared with the boot stage, in the RTC backup registers,
+ * with access to them turned on. Safe to call before the HAL is up. */
+volatile fwu_handoff_t *FwUpdate_handoff(void);
 
 /* The NMI handler calls this; true if it was a flash read error, now noted */
 bool FwUpdate_handleFlashEccNmi(void);

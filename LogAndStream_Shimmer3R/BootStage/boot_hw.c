@@ -10,8 +10,10 @@
 
 #include "boot_hw.h"
 
+#include <stddef.h>
 #include <string.h>
 
+#include "FwUpdate/shimmer_fwu_handoff.h"
 #include "FwUpdate/shimmer_fwu_image.h"
 #include "FwUpdate/shimmer_fwu_layout.h"
 #include "stm32u5xx.h"
@@ -28,6 +30,12 @@
   (FLASH_NSSR_OPERR | FLASH_NSSR_PROGERR | FLASH_NSSR_WRPERR \
       | FLASH_NSSR_PGAERR | FLASH_NSSR_SIZERR | FLASH_NSSR_PGSERR)
 #define FLASH_BANK2_ADDR 0x08200000UL
+
+_Static_assert(FWU_HANDOFF_ADDR == TAMP_BASE + offsetof(TAMP_TypeDef, BKP24R),
+    "hand-off block must start at TAMP_BKP24R");
+_Static_assert(FWU_HANDOFF_ADDR + sizeof(fwu_handoff_t)
+        == TAMP_BASE + offsetof(TAMP_TypeDef, BKP31R) + 4U,
+    "hand-off block must end at TAMP_BKP31R");
 
 volatile bool BootHw_flashReadError;
 static bool crcPeripheralOk;
@@ -146,8 +154,10 @@ void BootHw_init(void)
 {
   RCC->AHB2ENR1 |= RCC_AHB2ENR1_GPIOAEN;
   RCC->AHB1ENR |= RCC_AHB1ENR_CRCEN;
-  RCC->AHB3ENR |= RCC_AHB3ENR_SRAM4EN | RCC_AHB3ENR_PWREN;
-  (void) RCC->AHB3ENR; /* let the enables land */
+  RCC->AHB3ENR |= RCC_AHB3ENR_PWREN;
+  RCC->APB3ENR |= RCC_APB3ENR_RTCAPBEN; /* the hand-off block's backup registers */
+  (void) RCC->APB3ENR;                  /* let the enables land */
+  PWR->DBPR |= PWR_DBPR_DBP;            /* and leave them writable */
 
   pinInput(PIN_DOCK_DETECT, 0U);
   pinInput(PIN_USB_VBUS, 0U);
@@ -175,7 +185,10 @@ void BootHw_deinit(void)
     NVIC->ICER[i] = 0xFFFFFFFFUL;
     NVIC->ICPR[i] = 0xFFFFFFFFUL;
   }
-  /* SRAM4 stays clocked: the firmware reads the hand-off block from it */
+  /* the backup registers back to their reset state; the firmware turns
+   * access on again to read the hand-off block */
+  PWR->DBPR &= ~PWR_DBPR_DBP;
+  RCC->APB3ENR &= ~RCC_APB3ENR_RTCAPBEN;
 }
 
 /* ---- flash ---------------------------------------------------------------- */
