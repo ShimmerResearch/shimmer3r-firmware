@@ -135,6 +135,22 @@ jobs:
             echo "::error::$image on $TAG has SHA-256 $got, but build-info.json recorded $want."
             exit 1
           fi
+          # The firmware-alone image (DEV-699) goes public too. Releases from
+          # before the boot stage have none, and no field for it.
+          upd=$(jq -r '.update_image // empty' candidate/build-info.json)
+          if [ -n "$upd" ]; then
+            want=$(jq -r .update_image_sha256 candidate/build-info.json)
+            case "$upd" in
+              */*|.*) echo "::error::build-info.json names no usable update image ($upd)."; exit 1 ;;
+            esac
+            gh release download "$TAG" -p "$upd" -D candidate \
+              || { echo "::error::$TAG no longer has $upd attached."; exit 1; }
+            got=$(sha256sum "candidate/$upd" | cut -d' ' -f1)
+            if [ "$got" != "$want" ]; then
+              echo "::error::$upd on $TAG has SHA-256 $got, but build-info.json recorded $want."
+              exit 1
+            fi
+          fi
 
       - name: Download the test reports
         env:

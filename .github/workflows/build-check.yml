@@ -67,7 +67,8 @@ jobs:
             [ -f "$f" ] || { echo "::error::$f was not produced"; exit 1; }
           done
           mkdir -p images
-          python3 scripts/fwu_make_images.py --app "$HEX" --boot "$BOOT_HEX"             --out-dir images --name "$PROJECT_DIR"
+          python3 scripts/fwu_make_images.py --app "$HEX" --boot "$BOOT_HEX" \
+            --out-dir images --name "$PROJECT_DIR"
           {
             echo "### Shimmer3R $BUILD_CONFIG build"
             echo ""

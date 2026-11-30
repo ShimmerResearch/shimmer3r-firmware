@@ -142,7 +142,8 @@ jobs:
           for f in "$APP_HEX" "$BOOT_HEX"; do
             [ -f "$f" ] || { echo "::error::$f was not produced"; exit 1; }
           done
-          python3 scripts/fwu_make_images.py --app "$APP_HEX" --boot "$BOOT_HEX"             --out-dir build --name "${{ env.PROJECT_DIR }}"
+          python3 scripts/fwu_make_images.py --app "$APP_HEX" --boot "$BOOT_HEX" \
+            --out-dir build --name "${{ env.PROJECT_DIR }}"
           NAME="${{ env.TAG_PREFIX }}${{ steps.get_version.outputs.version }}"
           mv "build/${{ env.PROJECT_DIR }}_combined.hex" "build/$NAME.hex"
           mv "build/${{ env.PROJECT_DIR }}_update.hex" "build/${NAME}_update.hex"
@@ -186,11 +187,15 @@ jobs:
       # What a tester needs to bind a report to this build: the commit the tag
       # points at (reports must name it exactly), the shared-library commit,
       # and the image hash so a flashed unit can be traced back to this file.
+      # "image" is the combined hex (boot stage + firmware), the file the tests
+      # flash; "update_image" is the firmware alone (DEV-699), which the update
+      # commands send. Both are published, so both are recorded.
       - name: Write build-info.json
         if: ${{ !inputs.dry_run }}
         run: |
           set -euo pipefail
           IMG="build/${{ env.TAG_PREFIX }}${{ steps.get_version.outputs.version }}.hex"
+          UPD="build/${{ env.TAG_PREFIX }}${{ steps.get_version.outputs.version }}_update.hex"
           jq -n \
             --arg platform shimmer3r \
             --arg tag "${{ env.TAG_PREFIX }}${{ steps.get_version.outputs.version }}" \
@@ -200,10 +205,14 @@ jobs:
             --arg build_mode "$BUILD_MODE" \
             --arg image "$(basename "$IMG")" \
             --arg image_sha256 "$(sha256sum "$IMG" | cut -d' ' -f1)" \
+            --arg update_image "$(basename "$UPD")" \
+            --arg update_image_sha256 "$(sha256sum "$UPD" | cut -d' ' -f1)" \
             --arg run "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
             '{schema: "shimmer-build-info/1", platform: $platform, tag: $tag, firmware_version: $version,
               commit: $commit, submodule_commit: $submodule_commit, build_mode: $build_mode,
-              image: $image, image_sha256: $image_sha256, workflow_run: $run}' \
+              image: $image, image_sha256: $image_sha256,
+              update_image: $update_image, update_image_sha256: $update_image_sha256,
+              workflow_run: $run}' \
             > build/build-info.json
           cat build/build-info.json
 

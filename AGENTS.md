@@ -75,9 +75,41 @@ Afterwards, `Release/` and `Debug/` hold stale generated `subdir.mk`, `objects.l
 referencing files you removed — rebuild in the IDE rather than from the command line, which
 regenerates them. (They also hardcode absolute paths, so they go stale if the repo moves.)
 
+## Boot stage and firmware update (DEV-699)
+The flash holds two programs, and the authoritative description is
+`log-and-stream-common/docs/SHIMMER3R_FIRMWARE_UPDATE.md`:
+
+- **Boot stage** at `0x08000000`, 32 KB. Source in `LogAndStream_Shimmer3R/BootStage/`, built by
+  the same project: CubeIDE's generated makefile includes `LogAndStream_Shimmer3R/makefile.targets`,
+  which compiles it into `<config>/BootStage/`. No HAL, no second project. At every reset it decides
+  from the update records which firmware to start, installs a received image, counts a trial's
+  starts (2) and restores the previous firmware when a trial fails. It carries its own version
+  (`BOOT_STAGE_VERSION`, after its vector table at `0x08000040`).
+- **Firmware** at `0x08008000`, at most 1000 KB, with an image header at `+0x400` (magic, product,
+  version, length, CRC-32, link address). `VECT_TAB_OFFSET` and the header are
+  guarded in `scripts/check_cubemx_guards.sh`.
+- **Bank 2:** two 1000 KB holding areas, two status pages, then infomem. The firmware writes only
+  the holding areas and the status pages.
+
+Rules:
+
+- **The record format never changes** (`log-and-stream-common/FwUpdate/shimmer_fwu_records.h`).
+  Boot stages in the field read the records a newer firmware writes, and the boot stage is rarely
+  replaced.
+- **Two hex files per build**, made by `scripts/fwu_make_images.py` (the build runs it when Python 3
+  is present; CI always does): `_combined.hex` (boot stage + firmware, released under the usual
+  name) for the dock, ST's DFU, the factory and the debugger; `_update.hex` (firmware alone) for
+  the update commands. The `.elf` has the firmware's symbols only.
+- **`FWU_MIN_IMAGE_VERSION`** is the oldest firmware the update commands install. Set it to the
+  version of the first release with the boot stage when that release is cut (it is `v1.01.028` until
+  then).
+- The boot stage is **not** write-protected, by decision: ST's bootloader and the dock can replace it,
+  and an old release flashed that way removes it.
+
 ## Release
 CI only — `build-release-firmware.yml` via **workflow_dispatch** (major/minor/patch, Release/Debug).
-It publishes a **pre-release candidate**, run from a branch (`dry_run` only builds). `promote-release.yml`, given the tag, makes it public once the release gate passes (`Test/hil/hil_gate.py` over the attached `hil-report*.json`), and only a `Release` build.
+It publishes a **pre-release candidate**, run from a branch (`dry_run` only builds), with two
+images: `<tag>.hex` (combined) and `<tag>_update.hex` (firmware alone), both in `build-info.json`. `promote-release.yml`, given the tag, makes it public once the release gate passes (`Test/hil/hil_gate.py` over the attached `hil-report*.json`), and only a `Release` build.
 Version bumping is delegated to the shared submodule: `log-and-stream-common/scripts/increment_version.sh`,
 writing `LogAndStream_Shimmer3R/build/version.txt`. Tags are `LogAndStream_Shimmer3R_v*`;
 the matching Jira version prefix is `L&S_S3R_v`.
