@@ -1,7 +1,7 @@
 # shimmer3r-firmware
 
-LogAndStream firmware for the **Shimmer3R**. STM32U5A5VJTXQ (Cortex-M33) with an Infineon CYW20820
-for Classic Bluetooth and BLE. Logs to microSD and streams over BT simultaneously.
+LogAndStream firmware for the **Shimmer3R**. STM32U5A5QJI6Q (UFBGA132, Cortex-M33) with an
+Infineon CYW20820 for Classic Bluetooth and BLE. Logs to microSD and streams over BT simultaneously.
 
 ## The submodule is shared — check before you edit
 `LogAndStream_Shimmer3R/log-and-stream-common` is its own repo
@@ -165,7 +165,7 @@ than format a line one way for CI to format it back. The hook, its installers,
 
 ## Do not edit
 Vendor sensor libraries under `LogAndStream_Shimmer3R/Shimmer_Driver/*/` that are submodules
-(`lsm6dsv-pid`, `lis3mdl-pid`, `lis2mdl-pid`, `lis2dw12-pid`, `BMP3_SensorAPI`).
+(`lsm6dsv-pid`, `lis3mdl-pid`, `lis2mdl-pid`, `lis2dw12-pid`, `BMP3_SensorAPI`, `BMP5_SensorAPI`).
 
 ## Keep the docs in step with the code
 This repo has no `docs/` of its own — the reference documentation lives in the
