@@ -8,7 +8,7 @@ Firmware for the **Shimmer3R** wearable sensing platform. The main application (
 
 | Item | Detail |
 |---|---|
-| MCU | STM32U5A5VJTXQ (ARM Cortex-M33, 160 MHz) |
+| MCU | STM32U5A5QJI6Q (UFBGA132, ARM Cortex-M33, 160 MHz) |
 | Bluetooth | Infineon CYW20820 (Classic Bluetooth & BLE, CYSPP protocol) |
 | Storage | microSD via SDMMC |
 | USB | USB-C (CDC-ACM virtual COM port) |
@@ -22,7 +22,7 @@ Firmware for the **Shimmer3R** wearable sensing platform. The main application (
 | LIS3MDL | Magnetometer |
 | LIS2DW12 | Low-power accelerometer |
 | ADXL371 | High-g accelerometer |
-| BMP390 (BMP3) | Barometric pressure + temperature |
+| BMP390 (BMP3) or BMP581 (BMP5) | Barometric pressure + temperature. The BMP581 is a drop-in replacement for the BMP390; the firmware reads the chip ID at boot to tell which is fitted |
 | ADS7028/38 | 8-channel ADC (expansion connector) |
 
 ### Supported expansion boards (daughter cards)
@@ -48,7 +48,8 @@ shimmer3r-firmware/
 │   │   ├── LIS3MDL/         # Magnetometer driver + PID submodule
 │   │   ├── LIS2DW12/        # Accelerometer driver + PID submodule
 │   │   ├── ADXL371/         # High-g accelerometer driver
-│   │   ├── BMP3/            # Pressure sensor driver + BMP3_SensorAPI submodule
+│   │   ├── BMP3/            # BMP390 pressure sensor driver + BMP3_SensorAPI submodule
+│   │   ├── BMP5/            # BMP581 pressure sensor driver + BMP5_SensorAPI submodule
 │   │   ├── ADS7028_38/      # Expansion ADC driver
 │   │   ├── EXG/             # ADS1292 ExG driver
 │   │   ├── CYW20820/        # Bluetooth driver
@@ -61,11 +62,6 @@ shimmer3r-firmware/
 │   ├── log-and-stream-common/   # Shared LogAndStream protocol code (submodule)
 │   ├── Middlewares/         # USB, FATFS, ThreadX/USBX middleware; the audio fingerprint and CMSIS-DSP's FFT
 │   └── LogAndStream_Shimmer3R_UBGA132_SMPS.ioc  # STM32CubeMX project file
-├── test_proj/               # Standalone test and example projects
-│   ├── ADC_DMA_Transfer/
-│   ├── FatFs_STM32U5/
-│   ├── USB_CDC_ACM/
-│   └── dev_CYW20820/
 ├── Extras/
 │   └── WsOtaUpgrade/        # Wireless (BLE) OTA firmware upgrade tool
 └── .github/workflows/
@@ -73,6 +69,7 @@ shimmer3r-firmware/
     ├── build-release-firmware.yml   # release candidate: build, tag, pre-release, Jira version
     ├── clang-format-check.yml       # CI: code style check
     ├── cubemx-guards.yml            # CI: hand-written code in CubeMX regions survives
+    ├── jira-check.yml               # by hand: check the Jira secrets the release uses
     └── promote-release.yml          # release gate: tested candidate -> public release
 ```
 
@@ -181,7 +178,8 @@ committed without the hook.
 | `LogAndStream_Shimmer3R/Shimmer_Driver/LIS3MDL/lis3mdl-pid` | [STMicroelectronics/lis3mdl-pid](https://github.com/STMicroelectronics/lis3mdl-pid) |
 | `LogAndStream_Shimmer3R/Shimmer_Driver/LIS2MDL/lis2mdl-pid` | [STMicroelectronics/lis2mdl-pid](https://github.com/STMicroelectronics/lis2mdl-pid) |
 | `LogAndStream_Shimmer3R/Shimmer_Driver/LIS2DW12/lis2dw12-pid` | [STMicroelectronics/lis2dw12-pid](https://github.com/STMicroelectronics/lis2dw12-pid) |
-| `LogAndStream_Shimmer3R/Shimmer_Driver/BMP3/BMP3_SensorAPI` | [ShimmerEngineering/BMP3_SensorAPI](https://github.com/ShimmerEngineering/BMP3_SensorAPI) |
+| `LogAndStream_Shimmer3R/Shimmer_Driver/BMP3/BMP3_SensorAPI` | [ShimmerResearch/BMP3_SensorAPI](https://github.com/ShimmerResearch/BMP3_SensorAPI) |
+| `LogAndStream_Shimmer3R/Shimmer_Driver/BMP5/BMP5_SensorAPI` | [boschsensortec/BMP5_SensorAPI](https://github.com/boschsensortec/BMP5_SensorAPI) |
 | `LogAndStream_Shimmer3R/log-and-stream-common` | [ShimmerResearch/log-and-stream-common](https://github.com/ShimmerResearch/log-and-stream-common) |
 
 ---
