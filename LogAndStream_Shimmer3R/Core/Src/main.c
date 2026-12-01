@@ -23,6 +23,7 @@
 #include "gpdma.h"
 #include "gpio.h"
 #include "icache.h"
+#include "iwdg.h"
 #include "rng.h"
 #include "rtc.h"
 #include "tim.h"
@@ -154,6 +155,12 @@ void Init()
   {
     SHIMMER_PRINTF("LSE boot note: %s\r\n", gLseBootNote);
   }
+
+  /* DEV-699, DEV-320: without this a watchdog reset looks like any other
+   * reboot */
+  SHIMMER_PRINTF("Reset cause: RCC_CSR = 0x%08lx%s\r\n",
+      (unsigned long) Watchdog_getResetCause(),
+      Watchdog_wasResetByWatchdog() ? " (watchdog)" : "");
 
   shimmerStatus.booting = 1; /* led flag, in initialisation period */
 
@@ -422,6 +429,9 @@ int main(void)
 
   /* USER CODE BEGIN 1 */
 
+  /* DEV-699: read why the chip reset before anything can change the flags */
+  Watchdog_captureResetCause();
+
   uint32_t i = 0;
   while (i++ < 1000000)
     ;
@@ -460,8 +470,6 @@ int main(void)
   MX_DCACHE1_Init();
   /* USER CODE BEGIN 2 */
 
-  //MX_IWDG_Init();
-
 #if !IS_CONNECTED_EEPROM
   setMockExpansionBrdDetails();
 #endif
@@ -470,6 +478,11 @@ int main(void)
 
   /* Check nBOOT0 option byte is configured correctly */
   checknBoot0OptionByte();
+
+  /* DEV-699: 10 s watchdog, fed by passes of the main loop (iwdg.c). Started
+   * after start-up, which can take longer than that: the Bluetooth retries
+   * alone allow 5 s per baud rate. */
+  Watchdog_start();
 
   /* USER CODE END 2 */
 
@@ -480,6 +493,10 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    /* DEV-699: every pass of the main loop feeds the watchdog. A task that
+     * never returns stops the passes, and the chip resets. */
+    petWatchdog();
+
     /* Let USBX progress enumeration/state machine */
     if (USBX_IsInitialised())
     {
@@ -689,6 +706,11 @@ void btCommWithDiffBaudRates(void)
   }
 #endif //SUPPORT_SR48_6_0
 
+  /* DEV-699: the retries below can last far longer than the watchdog timeout
+   * (5 s per baud rate, 15 s for a factory reset). This also runs from a task
+   * after boot (InitialiseBtAfterBoot()). */
+  Watchdog_longOperationBegin();
+
   BT_startDone_cb(BtStartDone);
 
   ShimBt_setBtBaudRateToUse(baudToTry);
@@ -767,6 +789,8 @@ void btCommWithDiffBaudRates(void)
       }
     }
   }
+
+  Watchdog_longOperationEnd();
 }
 
 void BtStartDone(void)
@@ -988,6 +1012,18 @@ void platform_delayMs(const uint32_t delay_time_ms)
 void platform_reset(void)
 {
   NVIC_SystemReset();
+}
+
+/* DEV-699: the shared code brackets long task steps (the factory test) with
+ * these, so the watchdog is fed while they run (iwdg.c) */
+void platform_watchdogLongOperationBegin(void)
+{
+  Watchdog_longOperationBegin();
+}
+
+void platform_watchdogLongOperationEnd(void)
+{
+  Watchdog_longOperationEnd();
 }
 
 uint32_t platform_getTick(void)

@@ -7,6 +7,7 @@
 
 #include "hal_FactoryTest.h"
 #include "hal_Audio.h"
+#include "iwdg.h"
 
 #include <inttypes.h>
 #include <string.h>
@@ -725,41 +726,44 @@ void led_test(void)
   ShimFactoryTest_sendReport("LED test (S3R_TEST_0027):\r\n");
 
 #if defined(SHIMMER3R)
+  /* DEV-699: this test stops the blink timer for about 20 s, and with it the
+   * watchdog feed of a long operation (iwdg.c). That reset every unit part way
+   * through the factory test in June 2025. Each delay feeds it instead. */
   stopLedBlinkTimer();
 
   Board_ledLwrSetColour(LED_RGB_ALL_OFF);
   Board_ledUprSetColour(LED_RGB_ALL_OFF);
   ShimFactoryTest_sendReport(" - All LEDs off\r\n");
-  HAL_Delay(DELAY_BETWEEN_LED_CHANGES_MS);
+  Watchdog_delayMs(DELAY_BETWEEN_LED_CHANGES_MS);
 
   ShimFactoryTest_sendReport(" - Lower Red LED on\r\n");
   Board_ledLwrSetColour(LED_RGB_RED);
-  HAL_Delay(DELAY_BETWEEN_LED_CHANGES_MS);
+  Watchdog_delayMs(DELAY_BETWEEN_LED_CHANGES_MS);
   ShimFactoryTest_sendReport(" - Lower Green LED on\r\n");
   Board_ledLwrSetColour(LED_RGB_GREEN);
-  HAL_Delay(DELAY_BETWEEN_LED_CHANGES_MS);
+  Watchdog_delayMs(DELAY_BETWEEN_LED_CHANGES_MS);
   ShimFactoryTest_sendReport(" - Lower Blue LED on\r\n");
   Board_ledLwrSetColour(LED_RGB_BLUE);
-  HAL_Delay(DELAY_BETWEEN_LED_CHANGES_MS);
+  Watchdog_delayMs(DELAY_BETWEEN_LED_CHANGES_MS);
   Board_ledLwrSetColour(LED_RGB_ALL_OFF);
 
   ShimFactoryTest_sendReport(" - Upper Red LED on\r\n");
   Board_ledUprSetColour(LED_RGB_RED);
-  HAL_Delay(DELAY_BETWEEN_LED_CHANGES_MS);
+  Watchdog_delayMs(DELAY_BETWEEN_LED_CHANGES_MS);
   ShimFactoryTest_sendReport(" - Upper Green LED on\r\n");
   Board_ledUprSetColour(LED_RGB_GREEN);
-  HAL_Delay(DELAY_BETWEEN_LED_CHANGES_MS);
+  Watchdog_delayMs(DELAY_BETWEEN_LED_CHANGES_MS);
   ShimFactoryTest_sendReport(" - Upper Blue LED on\r\n");
   Board_ledUprSetColour(LED_RGB_BLUE);
-  HAL_Delay(DELAY_BETWEEN_LED_CHANGES_MS);
+  Watchdog_delayMs(DELAY_BETWEEN_LED_CHANGES_MS);
   ShimFactoryTest_sendReport(" - All LEDs off\r\n");
   Board_ledUprSetColour(LED_RGB_ALL_OFF);
 
-  HAL_Delay(DELAY_BETWEEN_LED_CHANGES_MS);
+  Watchdog_delayMs(DELAY_BETWEEN_LED_CHANGES_MS);
   ShimFactoryTest_sendReport(" - All LEDs on\r\n");
   Board_ledLwrSetColour(LED_RGB_ALL_ON);
   Board_ledUprSetColour(LED_RGB_ALL_ON);
-  HAL_Delay(DELAY_BETWEEN_LED_CHANGES_MS);
+  Watchdog_delayMs(DELAY_BETWEEN_LED_CHANGES_MS);
   Board_ledLwrSetColour(LED_RGB_ALL_OFF);
   Board_ledUprSetColour(LED_RGB_ALL_OFF);
 
