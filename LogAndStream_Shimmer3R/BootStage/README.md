@@ -44,7 +44,11 @@ To debug, use the launch for the slot: `Debug slot A`, `Debug slot B`,
 `Release slot A` or `Release slot B`. Each flashes `_debug_slotA.hex` or
 `_debug_slotB.hex`, the boot stage and that slot's build with 16 bytes of
 zeros over the other slot's vector table, and loads that slot's symbols. The
-boot stage then starts the slot being debugged, whatever the records say.
+boot stage then starts the slot being debugged. The one exception: a build
+whose identical bytes failed their trial (or were refused) in that slot stays
+rejected, and the unit goes to ST's bootloader instead; change the build, or
+erase the chip, to start it (log-and-stream-common
+`docs/SHIMMER3R_FIRMWARE_UPDATE.md` section 4.3).
 
 The plain `LogAndStream_Shimmer3R.hex` is not stamped, and the boot stage will
 not start it.
