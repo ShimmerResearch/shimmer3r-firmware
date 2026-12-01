@@ -75,6 +75,38 @@ Afterwards, `Release/` and `Debug/` hold stale generated `subdir.mk`, `objects.l
 referencing files you removed — rebuild in the IDE rather than from the command line, which
 regenerates them. (They also hardcode absolute paths, so they go stale if the repo moves.)
 
+## Boot stage and firmware update (DEV-699, A/B slots)
+The authoritative description is `log-and-stream-common/docs/SHIMMER3R_FIRMWARE_UPDATE.md`.
+
+- **Boot stage** at `0x08000000`, 32 KB. Source in `LogAndStream_Shimmer3R/BootStage/`, built by
+  the same project: CubeIDE's generated makefile includes `LogAndStream_Shimmer3R/makefile.targets`,
+  which compiles it into `<config>/BootStage/`. No HAL, no second project. At every reset it decides
+  from the update records which slot to start, puts a new image on trial (2 starts), and goes back
+  to the previous slot when a trial fails. It writes the records and nothing else. Its version
+  (`BOOT_STAGE_VERSION`) follows its vector table at `0x08000040`.
+- **Firmware, two builds of one source:** slot A at `0x08008000` (`STM32U5A5VJTXQ_FLASH.ld`,
+  CubeIDE's own link) and slot B at `0x08200000` (`STM32U5A5VJTXQ_FLASH_SLOT_B.ld`, the same
+  objects linked again by `makefile.targets` into `<config>/SlotB/`). Each at most 2000 KB, with an
+  image header at `+0x400`. `SystemInit` takes VTOR from `g_pfnVectors`, and the header's link
+  address is `g_pfnVectors`, so the two links differ only in where they run; both are guarded in
+  `scripts/check_cubemx_guards.sh`. Keep the two linker scripts in step.
+- **The firmware writes** only the slot it is not running from and the status pages
+  (`0x083F4000`, 2 x 8 KB, just below infomem).
+
+Rules:
+
+- **The record format never changes** (`log-and-stream-common/FwUpdate/shimmer_fwu_records.h`).
+  Boot stages in the field read the records a newer firmware writes.
+- **One hex file per build**, `_combined.hex` (boot stage, slot A, slot B), made by
+  `scripts/fwu_make_images.py` (the build runs it when Python 3 is present; CI always does). The
+  dock, ST's DFU, the factory and the debugger flash it whole; an update over USB sends the part
+  for the slot the unit is not running from. A release names it as releases always have.
+- **`FWU_MIN_IMAGE_VERSION`** is the oldest firmware the update commands install. Set it to the
+  version of the first release with the boot stage when that release is cut (it is `v1.01.028`
+  until then).
+- The boot stage is **not** write-protected, by decision: ST's bootloader and the dock can replace
+  it, and an old release flashed that way removes it.
+
 ## Release
 CI only — `build-release-firmware.yml` via **workflow_dispatch** (major/minor/patch, Release/Debug).
 It publishes a **pre-release candidate**, run from a branch (`dry_run` only builds). `promote-release.yml`, given the tag, makes it public once the release gate passes (`Test/hil/hil_gate.py` over the attached `hil-report*.json`), and only a `Release` build.
