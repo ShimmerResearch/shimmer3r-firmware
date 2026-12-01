@@ -51,6 +51,7 @@ extern "C"
   void Watchdog_delayMs(uint32_t delayMs);
   void Watchdog_captureResetCause(void);
   uint32_t Watchdog_getResetCause(void);
+  uint32_t Watchdog_secondsSinceStart(void);
   uint8_t Watchdog_wasResetByWatchdog(void);
 
   /* USER CODE END Prototypes */

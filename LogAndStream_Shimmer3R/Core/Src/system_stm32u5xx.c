@@ -226,7 +226,10 @@ void SystemInit(void)
 #ifdef VECT_TAB_SRAM
   SCB->VTOR = SRAM1_BASE | VECT_TAB_OFFSET; /* Vector Table Relocation in Internal SRAM */
 #else
-  SCB->VTOR = FLASH_BASE | VECT_TAB_OFFSET; /* Vector Table Relocation in Internal FLASH */
+  /* DEV-699: the vector table of the slot this build was linked for (A or B),
+   * taken from the linker, so one source serves both builds */
+  extern uint32_t g_pfnVectors[];
+  SCB->VTOR = (uint32_t) g_pfnVectors;
 #endif
 }
 
