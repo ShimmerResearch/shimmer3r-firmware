@@ -9,10 +9,14 @@
 #   BootStage/BootStage_Shimmer3R.elf, .hex  the boot stage, from ../BootStage
 #   LogAndStream_Shimmer3R_combined.hex      the boot stage and both stamped
 #                                            builds: the one release file. The
-#                                            dock, ST's DFU and a debug session
+#                                            dock, ST's DFU and the factory
 #                                            flash it; an update over USB or
 #                                            Bluetooth sends the part for the
 #                                            slot the unit is not running from.
+#   LogAndStream_Shimmer3R_debug_slotA.hex,  the boot stage and one slot's
+#   LogAndStream_Shimmer3R_debug_slotB.hex   build, the other slot spoiled: what
+#                                            the slot A and slot B debug
+#                                            launches flash. Never released.
 # BootStage/ is not one of the project's source folders, so CubeIDE never
 # compiles it into the firmware. The firmware's vector table address and its
 # image header's link address both come from the link (g_pfnVectors), so the
@@ -78,14 +82,14 @@ $(FWU_B_HEX): $(FWU_B_ELF)
 
 fwu-images: $(FWU_BOOT_HEX) $(FWU_NAME).hex $(FWU_B_HEX)
 ifeq ($(FWU_PYTHON),)
-	@echo "makefile.targets: Python 3 not found, so $(FWU_NAME)_combined.hex was not made"
+	@echo "makefile.targets: Python 3 not found, so $(FWU_NAME)_combined.hex and the debug images were not made"
 else
 	$(FWU_PYTHON) ../../scripts/fwu_make_images.py --app-a $(FWU_NAME).hex --app-b $(FWU_B_HEX) \
 		--boot $(FWU_BOOT_HEX) --out-dir . --name $(FWU_NAME)
 endif
 
 fwu-clean:
-	-rm -rf $(FWU_OUT) $(FWU_B_OUT) $(FWU_NAME)_combined.hex
+	-rm -rf $(FWU_OUT) $(FWU_B_OUT) $(FWU_NAME)_combined.hex $(FWU_NAME)_debug_slot?.hex
 
 secondary-outputs: fwu-images
 clean: fwu-clean

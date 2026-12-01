@@ -4,14 +4,20 @@
 Takes the firmware's two builds - the same objects linked for slot A
 (0x08008000) and for slot B (0x08200000) - and the boot stage's .hex (linked at
 0x08000000), stamps each build's image header with its length and CRC-32, and
-writes one file:
+writes:
 
   <name>_combined.hex  the boot stage, the slot A build and the slot B build.
-                       The one release file. The dock, ST's DFU, the factory and
-                       a debug session flash it whole; an update over USB or
-                       Bluetooth sends the part for the slot the unit is not
-                       running from (log-and-stream-common
-                       docs/SHIMMER3R_FIRMWARE_UPDATE.md section 7.4).
+                       The one release file. The dock, ST's DFU and the factory
+                       flash it whole; an update over USB or Bluetooth sends the
+                       part for the slot the unit is not running from
+                       (log-and-stream-common docs/SHIMMER3R_FIRMWARE_UPDATE.md
+                       section 7.4).
+  <name>_debug_slotA.hex, <name>_debug_slotB.hex
+                       for the debug launches only, never released: the boot
+                       stage and one slot's build, and 16 bytes of zeros over
+                       the other slot's vector table, so that slot holds no
+                       image the boot stage would start and the unit runs the
+                       slot being debugged.
 
 The header layout and the CRC rule are in that document, section 3: the
 standard CRC-32 (zlib) over the whole image, with the header's CRC field
@@ -107,7 +113,7 @@ def stamp(image, slot_addr, what):
 
 
 def write_hex(path, blocks):
-    """blocks: [(address, bytes)] -> Intel HEX, 16 bytes a record"""
+    """blocks: [(address, bytes)], in address order -> Intel HEX, 16 bytes a record"""
     lines = []
 
     def rec(addr16, rtype, payload):
@@ -145,12 +151,19 @@ def main():
         print(f"fwu_make_images: {e}", file=sys.stderr)
         return 1
 
-    combined = Path(args.out_dir) / f"{args.name}_combined.hex"
+    out = Path(args.out_dir)
+    combined = out / f"{args.name}_combined.hex"
     write_hex(combined, [(BOOT_ADDR, boot), (SLOT_A_ADDR, app_a), (SLOT_B_ADDR, app_b)])
+    spoil = bytes(16)  # SP and reset vector 0: the boot stage starts nothing there
+    write_hex(out / f"{args.name}_debug_slotA.hex",
+              [(BOOT_ADDR, boot), (SLOT_A_ADDR, app_a), (SLOT_B_ADDR, spoil)])
+    write_hex(out / f"{args.name}_debug_slotB.hex",
+              [(BOOT_ADDR, boot), (SLOT_A_ADDR, spoil), (SLOT_B_ADDR, app_b)])
     print(f"fwu_make_images: boot stage {len(boot)} of {BOOT_MAX} bytes")
     print(f"fwu_make_images: slot A {len(app_a)} bytes, CRC-32 {crc_a:#010x}; "
           f"slot B {len(app_b)} bytes, CRC-32 {crc_b:#010x}; limit {IMAGE_MAX}")
-    print(f"fwu_make_images: wrote {combined.name}")
+    print(f"fwu_make_images: wrote {combined.name}, {args.name}_debug_slotA.hex, "
+          f"{args.name}_debug_slotB.hex")
     return 0
 
 

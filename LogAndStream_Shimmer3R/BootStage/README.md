@@ -36,11 +36,15 @@ file. It needs Python 3 (`../../scripts/fwu_make_images.py`).
 
 ## Flashing
 
-Flash `LogAndStream_Shimmer3R_combined.hex`. The Debug and Release launch
-configurations do: they download the combined image and load the symbols from
-the slot A `.elf`. After a flash of the combined image the boot stage adopts
-slot A and keeps slot B as the fallback, so a debug session runs slot A. To
-debug slot B, load the symbols from `SlotB/LogAndStream_Shimmer3R_B.elf`.
+Flash `LogAndStream_Shimmer3R_combined.hex` with ST's tools, the dock or the
+factory programmer. After a flash of a new combined image the boot stage
+adopts slot A and keeps slot B as the fallback.
+
+To debug, use the launch for the slot: `Debug slot A`, `Debug slot B`,
+`Release slot A` or `Release slot B`. Each flashes `_debug_slotA.hex` or
+`_debug_slotB.hex`, the boot stage and that slot's build with 16 bytes of
+zeros over the other slot's vector table, and loads that slot's symbols. The
+boot stage then starts the slot being debugged, whatever the records say.
 
 The plain `LogAndStream_Shimmer3R.hex` is not stamped, and the boot stage will
 not start it.

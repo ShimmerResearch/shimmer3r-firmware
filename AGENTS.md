@@ -99,8 +99,12 @@ Rules:
   Boot stages in the field read the records a newer firmware writes.
 - **One hex file per build**, `_combined.hex` (boot stage, slot A, slot B), made by
   `scripts/fwu_make_images.py` (the build runs it when Python 3 is present; CI always does). The
-  dock, ST's DFU, the factory and the debugger flash it whole; an update over USB sends the part
-  for the slot the unit is not running from. A release names it as releases always have.
+  dock, ST's DFU and the factory flash it whole; an update over USB sends the part for the slot
+  the unit is not running from. A release names it as releases always have.
+- **Debug launches, one per slot:** `Debug slot A/B`, `Release slot A/B`. They flash
+  `_debug_slotA.hex` / `_debug_slotB.hex` (boot stage + that slot's build, the other slot's vector
+  table zeroed so the boot stage starts the slot being debugged) and load that slot's `.elf`.
+  These two files are never released.
 - **`FWU_MIN_IMAGE_VERSION`** is the oldest firmware the update commands install. Set it to the
   version of the first release with the boot stage when that release is cut (it is `v1.01.028`
   until then).
