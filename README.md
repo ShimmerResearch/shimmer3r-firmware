@@ -22,7 +22,7 @@ Firmware for the **Shimmer3R** wearable sensing platform. The main application (
 | LIS3MDL | Magnetometer |
 | LIS2DW12 | Low-power accelerometer |
 | ADXL371 | High-g accelerometer |
-| BMP390 (BMP3) | Barometric pressure + temperature |
+| BMP390 (BMP3) or BMP581 (BMP5) | Barometric pressure + temperature. The BMP581 is a drop-in replacement for the BMP390; the firmware reads the chip ID at boot to tell which is fitted |
 | ADS7028/38 | 8-channel ADC (expansion connector) |
 
 ### Supported expansion boards (daughter cards)
@@ -48,7 +48,8 @@ shimmer3r-firmware/
 │   │   ├── LIS3MDL/         # Magnetometer driver + PID submodule
 │   │   ├── LIS2DW12/        # Accelerometer driver + PID submodule
 │   │   ├── ADXL371/         # High-g accelerometer driver
-│   │   ├── BMP3/            # Pressure sensor driver + BMP3_SensorAPI submodule
+│   │   ├── BMP3/            # BMP390 pressure sensor driver + BMP3_SensorAPI submodule
+│   │   ├── BMP5/            # BMP581 pressure sensor driver + BMP5_SensorAPI submodule
 │   │   ├── ADS7028_38/      # Expansion ADC driver
 │   │   ├── EXG/             # ADS1292 ExG driver
 │   │   ├── CYW20820/        # Bluetooth driver
