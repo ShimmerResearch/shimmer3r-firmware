@@ -8,7 +8,7 @@ Firmware for the **Shimmer3R** wearable sensing platform. The main application (
 
 | Item | Detail |
 |---|---|
-| MCU | STM32U5A5VJTXQ (ARM Cortex-M33, 160 MHz) |
+| MCU | STM32U5A5QJI6Q (UFBGA132, ARM Cortex-M33, 160 MHz) |
 | Bluetooth | Infineon CYW20820 (Classic Bluetooth & BLE, CYSPP protocol) |
 | Storage | microSD via SDMMC |
 | USB | USB-C (CDC-ACM virtual COM port) |

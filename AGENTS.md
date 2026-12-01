@@ -1,7 +1,7 @@
 # shimmer3r-firmware
 
-LogAndStream firmware for the **Shimmer3R**. STM32U5A5VJTXQ (Cortex-M33) with an Infineon CYW20820
-for Classic Bluetooth and BLE. Logs to microSD and streams over BT simultaneously.
+LogAndStream firmware for the **Shimmer3R**. STM32U5A5QJI6Q (UFBGA132, Cortex-M33) with an
+Infineon CYW20820 for Classic Bluetooth and BLE. Logs to microSD and streams over BT simultaneously.
 
 ## The submodule is shared — check before you edit
 `LogAndStream_Shimmer3R/log-and-stream-common` is its own repo
