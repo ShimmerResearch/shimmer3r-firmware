@@ -127,18 +127,26 @@ jobs:
           project-path: .
           project-target: '${{ env.PROJECT_DIR }}'
 
+      # DEV-699: one release image - the boot stage, the slot A build and the
+      # slot B build - under the name releases have always used. The project's
+      # build (makefile.targets) makes the boot stage and the slot B build; the
+      # stamping runs here, where Python is certainly present.
       - name: Find and copy hex file
         run: |
           set -euo pipefail
           mkdir -p build
-          HEX_PATH="${{ env.PROJECT_DIR }}/$BUILD_MODE/${{ env.PROJECT_DIR }}.hex"
-
-          if [ -f "$HEX_PATH" ]; then
-            cp "$HEX_PATH" build/${{ env.TAG_PREFIX }}${{ steps.get_version.outputs.version }}.hex
-          else
-            echo "No .hex file found in $BUILD_MODE folder."
-            exit 1
-          fi
+          OUT="${{ env.PROJECT_DIR }}/$BUILD_MODE"
+          APP_A="$OUT/${{ env.PROJECT_DIR }}.hex"
+          APP_B="$OUT/SlotB/${{ env.PROJECT_DIR }}_B.hex"
+          BOOT_HEX="$OUT/BootStage/BootStage_Shimmer3R.hex"
+          for f in "$APP_A" "$APP_B" "$BOOT_HEX"; do
+            [ -f "$f" ] || { echo "::error::$f was not produced"; exit 1; }
+          done
+          python3 scripts/fwu_make_images.py --app-a "$APP_A" --app-b "$APP_B" \
+            --boot "$BOOT_HEX" --out-dir build --name "${{ env.PROJECT_DIR }}"
+          mv "build/${{ env.PROJECT_DIR }}_combined.hex" \
+            "build/${{ env.TAG_PREFIX }}${{ steps.get_version.outputs.version }}.hex"
+          ls -l build
 
       - name: Commit version bump
         if: ${{ github.ref_type == 'branch' && !inputs.dry_run }}

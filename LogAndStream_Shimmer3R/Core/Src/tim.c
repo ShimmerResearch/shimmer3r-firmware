@@ -448,8 +448,9 @@ static void ledBlinkTimerCallback(struct __TIM_HandleTypeDef *htim)
    * for the next. */
   __HAL_TIM_SET_AUTORELOAD(htim, TIM6_BLINK_RELOAD);
 
-  /* pet the HW watchdog */
-  petWatchdog();
+  /* DEV-699: once a second, let the main loop make a pass and feed the
+   * watchdog (iwdg.c). The watchdog is not fed here. */
+  Watchdog_onLedBlinkTick();
 
   LogAndStream_blinkTimerCommon();
 }

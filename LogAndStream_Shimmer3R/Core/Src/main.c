@@ -23,14 +23,18 @@
 #include "gpdma.h"
 #include "gpio.h"
 #include "icache.h"
+#include "iwdg.h"
 #include "rng.h"
 #include "rtc.h"
 #include "tim.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "FwUpdate/shimmer_fwu_image.h"
+#include "FwUpdate/shimmer_fwu_layout.h"
 #include "app_usbx_device.h"
 #include "hal_AudioRecorder.h"
+#include "hal_FwUpdate.h"
 #include "log_and_stream_globals.h"
 #include "shimmer_definitions.h"
 #include "shimmer_include.h"
@@ -73,6 +77,28 @@
  * this object across the .version section. */
 __attribute__((section(".version"), used)) const firmware_version_t fw_version_struct
     = { .major = FW_VERSION_MAJOR, .minor = FW_VERSION_MINOR, .patch = FW_VERSION_PATCH };
+
+/* DEV-699: the vector table (startup file). Its address is the slot this
+ * build was linked for: STM32U5A5VJTXQ_FLASH.ld for slot A, the _SLOT_B
+ * script for slot B. */
+extern uint32_t g_pfnVectors[];
+
+/* DEV-699: the image header the boot stage and every host check. The build
+ * (makefile.targets, scripts/fwu_make_images.py) fills in the length and the
+ * CRC; until then they read 0xFFFFFFFF and the boot stage will not start the
+ * image. */
+__attribute__((section(".image_header"), used)) const fwu_image_header_t fwImageHeader = {
+  .magic = FWU_IMAGE_MAGIC,
+  .headerVersion = FWU_IMAGE_HEADER_VER,
+  .productId = FWU_PRODUCT_SHIMMER3R,
+  .verMajor = FW_VERSION_MAJOR,
+  .verMinor = FW_VERSION_MINOR,
+  .verPatch = FW_VERSION_PATCH,
+  .imageLength = 0xFFFFFFFFUL,
+  .imageCrc32 = 0xFFFFFFFFUL,
+  .linkAddress = (uint32_t) g_pfnVectors, /* slot A or B, by the link */
+  .reserved = { 0xFFFFFFFFUL, 0xFFFFFFFFUL },
+};
 
 volatile uint32_t time_start, time_end, time_diff;
 
@@ -144,6 +170,9 @@ void Init()
 {
   LogAndStream_init();
 
+  /* DEV-699: the update session, before any command can arrive */
+  FwUpdate_init();
+
   /* DEV-866: report the LSE drive strength the boot bring-up applied. Done
    * here rather than in Lse_bringUp() because that runs before the core
    * clock is configured (SWV output there is dropped); by Init() the clock is
@@ -154,6 +183,12 @@ void Init()
   {
     SHIMMER_PRINTF("LSE boot note: %s\r\n", gLseBootNote);
   }
+
+  /* DEV-699, DEV-320: without this a watchdog reset looks like any other
+   * reboot */
+  SHIMMER_PRINTF("Reset cause: RCC_CSR = 0x%08lx%s\r\n",
+      (unsigned long) Watchdog_getResetCause(),
+      Watchdog_wasResetByWatchdog() ? " (watchdog)" : "");
 
   shimmerStatus.booting = 1; /* led flag, in initialisation period */
 
@@ -422,6 +457,9 @@ int main(void)
 
   /* USER CODE BEGIN 1 */
 
+  /* DEV-699: read why the chip reset before anything can change the flags */
+  Watchdog_captureResetCause();
+
   uint32_t i = 0;
   while (i++ < 1000000)
     ;
@@ -460,8 +498,6 @@ int main(void)
   MX_DCACHE1_Init();
   /* USER CODE BEGIN 2 */
 
-  //MX_IWDG_Init();
-
 #if !IS_CONNECTED_EEPROM
   setMockExpansionBrdDetails();
 #endif
@@ -470,6 +506,11 @@ int main(void)
 
   /* Check nBOOT0 option byte is configured correctly */
   checknBoot0OptionByte();
+
+  /* DEV-699: 10 s watchdog, fed by passes of the main loop (iwdg.c). Started
+   * after start-up, which can take longer than that: the Bluetooth retries
+   * alone allow 5 s per baud rate. */
+  Watchdog_start();
 
   /* USER CODE END 2 */
 
@@ -480,6 +521,13 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    /* DEV-699: every pass of the main loop feeds the watchdog. A task that
+     * never returns stops the passes, and the chip resets. */
+    petWatchdog();
+    /* DEV-699: tells the boot stage once the firmware has been healthy for
+     * a while */
+    FwUpdate_onMainLoopPass();
+
     /* Let USBX progress enumeration/state machine */
     if (USBX_IsInitialised())
     {
@@ -689,6 +737,11 @@ void btCommWithDiffBaudRates(void)
   }
 #endif //SUPPORT_SR48_6_0
 
+  /* DEV-699: the retries below can last far longer than the watchdog timeout
+   * (5 s per baud rate, 15 s for a factory reset). This also runs from a task
+   * after boot (InitialiseBtAfterBoot()). */
+  Watchdog_longOperationBegin();
+
   BT_startDone_cb(BtStartDone);
 
   ShimBt_setBtBaudRateToUse(baudToTry);
@@ -767,6 +820,8 @@ void btCommWithDiffBaudRates(void)
       }
     }
   }
+
+  Watchdog_longOperationEnd();
 }
 
 void BtStartDone(void)
@@ -988,6 +1043,18 @@ void platform_delayMs(const uint32_t delay_time_ms)
 void platform_reset(void)
 {
   NVIC_SystemReset();
+}
+
+/* DEV-699: the shared code brackets long task steps (the factory test) with
+ * these, so the watchdog is fed while they run (iwdg.c) */
+void platform_watchdogLongOperationBegin(void)
+{
+  Watchdog_longOperationBegin();
+}
+
+void platform_watchdogLongOperationEnd(void)
+{
+  Watchdog_longOperationEnd();
 }
 
 uint32_t platform_getTick(void)
