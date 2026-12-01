@@ -133,7 +133,7 @@ than format a line one way for CI to format it back. The hook, its installers,
 
 ## Do not edit
 Vendor sensor libraries under `LogAndStream_Shimmer3R/Shimmer_Driver/*/` that are submodules
-(`lsm6dsv-pid`, `lis3mdl-pid`, `lis2mdl-pid`, `lis2dw12-pid`, `BMP3_SensorAPI`).
+(`lsm6dsv-pid`, `lis3mdl-pid`, `lis2mdl-pid`, `lis2dw12-pid`, `BMP3_SensorAPI`, `BMP5_SensorAPI`).
 
 ## Keep the docs in step with the code
 This repo has no `docs/` of its own — the reference documentation lives in the
