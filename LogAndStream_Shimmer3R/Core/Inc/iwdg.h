@@ -44,6 +44,15 @@ extern "C"
   /* USER CODE BEGIN Prototypes */
 
   void petWatchdog(void);
+  void Watchdog_start(void);
+  void Watchdog_onLedBlinkTick(void);
+  void Watchdog_longOperationBegin(void);
+  void Watchdog_longOperationEnd(void);
+  void Watchdog_delayMs(uint32_t delayMs);
+  void Watchdog_captureResetCause(void);
+  uint32_t Watchdog_getResetCause(void);
+  uint32_t Watchdog_secondsSinceStart(void);
+  uint8_t Watchdog_wasResetByWatchdog(void);
 
   /* USER CODE END Prototypes */
 

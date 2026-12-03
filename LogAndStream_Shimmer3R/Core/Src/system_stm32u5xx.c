@@ -135,8 +135,9 @@
 /*!< Uncomment the following line if you need to relocate your vector Table in
      Internal SRAM. */
 /* #define VECT_TAB_SRAM */
+/* DEV-699: the firmware runs behind the 32 KB boot stage */
 #define VECT_TAB_OFFSET                             \
-  0x00000000UL /*!< Vector Table base offset field. \
+  0x00008000UL /*!< Vector Table base offset field. \
             This value must be a multiple of 0x200. */
 /******************************************************************************/
 
