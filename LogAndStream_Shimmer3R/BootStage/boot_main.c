@@ -156,9 +156,9 @@ static const fwu_area_state_t *areaState(fwu_loc_t loc)
   return &state.area[(loc == FWU_LOC_AREA2) ? 1 : 0];
 }
 
-static void record(fwu_rec_type_t type, fwu_loc_t loc, uint8_t count, uint32_t crc, uint32_t len)
+static bool record(fwu_rec_type_t type, fwu_loc_t loc, uint8_t count, uint32_t crc, uint32_t len)
 {
-  (void) ShimFwu_append(&BootHw_flashOps, &store, type, loc, count, crc, len);
+  return ShimFwu_append(&BootHw_flashOps, &store, type, loc, count, crc, len);
 }
 
 /* ---- leaving the boot stage ---------------------------------------------- */
@@ -217,6 +217,7 @@ static void boot_main(void)
 {
   volatile fwu_handoff_t *h = FWU_HANDOFF;
   bool stRequested;
+  bool trialBlocked = false;
 
   BootHw_init();
 
@@ -252,6 +253,7 @@ static void boot_main(void)
     in.externalPower = externalPower();
     in.appValid = appImage(&in.appCrc, &in.appLength);
     in.failedStarts = h->failedStarts;
+    in.trialBlocked = trialBlocked;
 
     fwu_boot_decision_t d = ShimFwu_decide(&state, &in);
 
@@ -298,7 +300,13 @@ static void boot_main(void)
       break;
 
     case FWU_BOOT_START_TRIAL:
-      record(FWU_REC_ATTEMPT, FWU_LOC_APP, d.count, state.trialCrc, 0U);
+      /* every start of a trial is counted before it runs; if the record will
+       * not write, the previous firmware is restored instead */
+      if (!record(FWU_REC_ATTEMPT, FWU_LOC_APP, d.count, state.trialCrc, 0U))
+      {
+        trialBlocked = true;
+        break;
+      }
       h->failedStarts = 0U; /* the trial has its own count, in the records */
       startApp();
 

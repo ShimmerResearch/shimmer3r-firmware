@@ -91,6 +91,7 @@ require      "$B/Core/Src/main.c"    "Watchdog_captureResetCause();" "DEV-699 re
 require      "$B/Core/Src/main.c"    "Watchdog_start();"             "DEV-699 watchdog started after start-up"
 require      "$B/Core/Src/main.c"    "    petWatchdog();"             "DEV-699 every main-loop pass feeds the watchdog"
 require      "$B/Core/Src/iwdg.c"    "IWDG_PRESCALER_128"            "DEV-699 10 s watchdog timeout"
+require      "$B/Core/Src/iwdg.c"    "IWDG->KR = IWDG_KEY_RELOAD;"   "DEV-699 Init feeds the boot stage's watchdog"
 require      "$B/Core/Src/tim.c"     "Watchdog_onLedBlinkTick();"    "DEV-699 1 s main-loop wake; the blink ISR does not feed"
 forbid       "$B/Core/Src/tim.c"     "petWatchdog();"                "DEV-699 an ISR feed cannot catch a main-loop hang"
 require      "$B/FATFS/Target/sd_diskio.c" "petWatchdog(); /* DEV-699 */" "DEV-699 SD waits (30 s) feed the watchdog"

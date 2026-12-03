@@ -34,6 +34,11 @@ configurations do: they download the combined image and load the symbols from
 the firmware's `.elf`. The plain `LogAndStream_Shimmer3R.hex` is not stamped,
 and the boot stage will not start it.
 
+Flashing does not touch the update records in bank 2. A build the records show
+as a failed trial is not started even when it is flashed again: the boot stage
+restores the previous firmware over it. To run that build again, change it, or
+erase the status pages (`0x083F4000`-`0x083F7FFF`) as well.
+
 ## Status
 
 Built, not yet run on hardware.

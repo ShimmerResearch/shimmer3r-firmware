@@ -321,7 +321,8 @@ void BootHw_startWatchdog(void)
   IWDG->KR = 0x5555U; /* unlock PR and RLR */
   IWDG->PR = 7U;      /* /512: 32 kHz / 512 x 4096 = about 65 s */
   IWDG->RLR = 4095U;
-  while (IWDG->SR != 0U)
+  /* the register updates only: SR also carries the early-wakeup flag */
+  while ((IWDG->SR & (IWDG_SR_PVU | IWDG_SR_RVU | IWDG_SR_WVU | IWDG_SR_EWU)) != 0U)
   {
   }
   IWDG->KR = 0xAAAAU; /* reload */

@@ -100,10 +100,18 @@ void Watchdog_start(void)
   MX_IWDG_Init();
 }
 
-/* Feeds the watchdog. Does nothing before Watchdog_start(). */
+/* Feeds the watchdog. Before Watchdog_start() the watchdog the boot stage
+ * started (about 65 s) is running, and Init's long steps must feed that one
+ * too, so the reload key is written straight to the register. Writing it while
+ * the watchdog is stopped has no effect. */
 void petWatchdog(void)
 {
-  if (hiwdg.Instance != 0 && HAL_IWDG_Refresh(&hiwdg) != HAL_OK)
+  if (hiwdg.Instance == 0)
+  {
+    IWDG->KR = IWDG_KEY_RELOAD;
+    return;
+  }
+  if (HAL_IWDG_Refresh(&hiwdg) != HAL_OK)
   {
     Error_Handler();
   }
