@@ -101,11 +101,13 @@ void Reset_Handler(void)
 }
 
 /* A flash read that fails the error check (a write torn by a power cut) raises
- * an NMI. Note it and carry on: the reader treats what it read as invalid.
- * Any other NMI resets the chip. RM0456: the NMI routing for a double error. */
+ * an NMI. If it came from one of the boot stage's own reads of the records or
+ * an image, note it and carry on: the reader treats what it read as invalid.
+ * A double error anywhere else (the boot stage's own code), or any other NMI,
+ * resets the chip. RM0456: the NMI routing for a double error. */
 void NMI_Handler(void)
 {
-  if ((FLASH->ECCR & FLASH_ECCR_ECCD) != 0U)
+  if ((FLASH->ECCR & FLASH_ECCR_ECCD) != 0U && BootHw_flashReading)
   {
     FLASH->ECCR = FLASH_ECCR_ECCD; /* write 1 to clear */
     BootHw_flashReadError = true;
@@ -196,6 +198,8 @@ static void enterStBootloader(void)
   volatile fwu_handoff_t *h = FWU_HANDOFF;
 
   h->failedStarts = 0U;
+  /* so the next start knows a new image came through ST's bootloader */
+  h->stBootloaderEntered = FWU_ENTERED_ST_BOOTLOADER;
   ShimFwu_handoffSeal(h);
   /* no watchdog: ST's bootloader always runs without one started by us */
   jumpTo(ST_BOOTLOADER_ADDR);
@@ -213,6 +217,9 @@ static void boot_main(void)
   volatile fwu_handoff_t *h = FWU_HANDOFF;
   bool stRequested;
   bool trialBlocked = false;
+  bool recordsBlocked = false;
+  bool compacted = false;
+  uint8_t outsideRoute;
   fwu_slot_image_t images[2];
 
   BootHw_init();
@@ -221,7 +228,16 @@ static void boot_main(void)
   {
     h->bootloaderRequest = 0U;
     h->failedStarts = 0U;
+    h->stBootloaderEntered = 0U;
   }
+  /* a new image found at this start came through ST's bootloader if the boot
+   * stage entered it before this reset, otherwise through the dock (which
+   * forces ST's bootloader with BOOT0 and NRST, so the boot stage never runs
+   * first). The marker is used once. */
+  outsideRoute = (h->stBootloaderEntered == FWU_ENTERED_ST_BOOTLOADER) ?
+      FWU_ROUTE_ST_BOOTLOADER :
+      FWU_ROUTE_DOCK;
+  h->stBootloaderEntered = 0U;
   h->resetCause = RCC->CSR & RESET_CAUSE_FLAGS;
   RCC->CSR |= RCC_CSR_RMVF;
   stRequested = (h->bootloaderRequest == FWU_REQUEST_ST_BOOTLOADER);
@@ -256,8 +272,10 @@ static void boot_main(void)
     in.image[1] = images[1];
     in.failedStarts = h->failedStarts;
     in.trialBlocked = trialBlocked;
+    in.recordsBlocked = recordsBlocked;
 
     fwu_boot_decision_t d = ShimFwu_decide(&state, &in);
+    bool recordFailed = false;
     const fwu_slot_state_t *s = ShimFwu_slotState(&state, d.slot);
     const fwu_slot_image_t *img = &images[(d.slot == FWU_SLOT_B) ? 1 : 0];
 
@@ -270,20 +288,20 @@ static void boot_main(void)
       BootHw_waitForPowerThenReset();
 
     case FWU_BOOT_BEGIN_TRIAL:
-      (void) record(FWU_REC_TRIAL, d.slot, 0U, s->crc, s->length);
+      recordFailed = !record(FWU_REC_TRIAL, d.slot, state.pendingRoute, s->crc, s->length);
       break;
 
     case FWU_BOOT_REFUSE_INSTALL:
-      (void) record(FWU_REC_REJECT, d.slot, 0U, s->crc, s->length);
-      (void) record(FWU_REC_RESULT, FWU_SLOT_NONE, FWU_RESULT_INCOMPLETE, 0U, 0U);
+      recordFailed = !record(FWU_REC_REJECT, d.slot, 0U, s->crc, s->length)
+          || !record(FWU_REC_RESULT, FWU_SLOT_NONE, FWU_RESULT_INCOMPLETE, 0U, 0U);
       break;
 
     case FWU_BOOT_FAIL_TRIAL:
-      (void) record(FWU_REC_TRIAL_FAILED, d.slot, 0U, s->crc, 0U);
+      recordFailed = !record(FWU_REC_TRIAL_FAILED, d.slot, 0U, s->crc, 0U);
       break;
 
     case FWU_BOOT_KEEP_AS_FALLBACK:
-      (void) record(FWU_REC_KNOWN, d.slot, 0U, img->crc, img->length);
+      recordFailed = !record(FWU_REC_KNOWN, d.slot, 0U, img->crc, img->length);
       break;
 
     case FWU_BOOT_START_TRIAL:
@@ -291,19 +309,48 @@ static void boot_main(void)
        * if the record will not write, the confirmed firmware runs instead */
       if (!record(FWU_REC_ATTEMPT, d.slot, d.count, s->crc, 0U))
       {
-        trialBlocked = true;
+        if (compacted)
+        {
+          trialBlocked = true;
+        }
+        recordFailed = true;
         break;
       }
       h->failedStarts = 0U; /* the trial has its own count, in the records */
       startSlot(d.slot);
 
     case FWU_BOOT_ADOPT_AND_START:
-      (void) record(FWU_REC_ADOPT, d.slot, 0U, img->crc, img->length);
+      /* a new image from outside carries its route; the fallback none. If the
+       * record will not write the image is started anyway: it is adopted
+       * again at the next reset */
+      (void) record(FWU_REC_ADOPT, d.slot, (d.count != 0U) ? outsideRoute : 0U,
+          img->crc, img->length);
       startSlot(d.slot);
 
     case FWU_BOOT_START:
     default:
       startSlot(d.slot);
+    }
+
+    /* a record that will not write (a flash error, or an entry a power cut
+     * left unwritable): compact once onto the other page and try again; if
+     * that fails too, write nothing more at this reset and start the best
+     * valid image (ShimFwu_decide with recordsBlocked) */
+    if (recordFailed)
+    {
+      if (!compacted)
+      {
+        compacted = true;
+        ShimFwu_scan(&BootHw_flashOps, &store, &state);
+        if (!ShimFwu_compact(&BootHw_flashOps, &store, &state))
+        {
+          recordsBlocked = true;
+        }
+      }
+      else
+      {
+        recordsBlocked = true;
+      }
     }
   }
 

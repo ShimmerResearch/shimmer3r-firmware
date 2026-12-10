@@ -38,6 +38,7 @@ _Static_assert(FWU_HANDOFF_ADDR + sizeof(fwu_handoff_t)
     "hand-off block must end at TAMP_BKP31R");
 
 volatile bool BootHw_flashReadError;
+volatile bool BootHw_flashReading;
 static bool crcPeripheralOk;
 static bool flashVoltageSet;
 
@@ -114,12 +115,14 @@ static bool hwImageCrc(uint32_t addr, uint32_t length, uint32_t *crc)
   const uint32_t field = addr + FWU_IMAGE_HEADER_OFFSET + 16U; /* offset of imageCrc32 */
 
   BootHw_flashReadError = false;
+  BootHw_flashReading = true;
   crcStart();
   for (uint32_t a = addr; a < addr + length; a += 4U)
   {
     CRC->DR = (a == field) ? 0xFFFFFFFFUL : *(volatile const uint32_t *) a;
   }
   *crc = crcFinish();
+  BootHw_flashReading = false;
   return !BootHw_flashReadError;
 }
 
@@ -144,7 +147,9 @@ bool BootHw_imageCrc(uint32_t addr, uint32_t length, uint32_t *crc)
     return hwImageCrc(addr, length, crc);
   }
   BootHw_flashReadError = false;
+  BootHw_flashReading = true;
   *crc = ShimFwu_imageCrc((const uint8_t *) addr, length);
+  BootHw_flashReading = false;
   return !BootHw_flashReadError;
 }
 
@@ -184,6 +189,15 @@ void BootHw_deinit(void)
   {
     NVIC->ICER[i] = 0xFFFFFFFFUL;
     NVIC->ICPR[i] = 0xFFFFFFFFUL;
+  }
+  /* the flash locked again, and the voltage range back to its reset value
+   * (range 4) if a record write raised it: both as the chip comes out of
+   * reset, for the firmware and for ST's bootloader */
+  FLASH->NSCR |= FLASH_NSCR_LOCK;
+  if (flashVoltageSet)
+  {
+    PWR->VOSR &= ~PWR_VOSR_VOS_Msk;
+    flashVoltageSet = false;
   }
   /* the backup registers back to their reset state; the firmware turns
    * access on again to read the hand-off block */
@@ -239,8 +253,10 @@ static bool flashWait(void)
 static bool flashRead(uint32_t addr, void *dst, uint32_t len)
 {
   BootHw_flashReadError = false;
+  BootHw_flashReading = true;
   memcpy(dst, (const void *) addr, len);
   __DSB();
+  BootHw_flashReading = false;
   return !BootHw_flashReadError;
 }
 

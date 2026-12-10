@@ -85,7 +85,7 @@ ifeq ($(FWU_PYTHON),)
 	@echo "makefile.targets: Python 3 not found, so $(FWU_NAME)_combined.hex and the debug images were not made"
 else
 	$(FWU_PYTHON) ../../scripts/fwu_make_images.py --app-a $(FWU_NAME).hex --app-b $(FWU_B_HEX) \
-		--boot $(FWU_BOOT_HEX) --out-dir . --name $(FWU_NAME)
+		--boot $(FWU_BOOT_HEX) --out-dir . --name $(FWU_NAME) --debug-images
 endif
 
 fwu-clean:

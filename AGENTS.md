@@ -104,7 +104,8 @@ Rules:
 - **Debug launches, one per slot:** `Debug slot A/B`, `Release slot A/B`. They flash
   `_debug_slotA.hex` / `_debug_slotB.hex` (boot stage + that slot's build, the other slot's vector
   table zeroed so the boot stage starts the slot being debugged) and load that slot's `.elf`.
-  These two files are never released.
+  These two files are never released: `fwu_make_images.py` writes them only with `--debug-images`,
+  which `makefile.targets` passes and the CI workflows do not.
 - **`FWU_MIN_IMAGE_VERSION`** is the oldest firmware the update commands install. Set it to the
   version of the first release with the boot stage when that release is cut (it is `v1.01.028`
   until then).

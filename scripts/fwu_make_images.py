@@ -13,7 +13,9 @@ writes:
                        (log-and-stream-common docs/SHIMMER3R_FIRMWARE_UPDATE.md
                        section 7.4).
   <name>_debug_slotA.hex, <name>_debug_slotB.hex
-                       for the debug launches only, never released: the boot
+                       only with --debug-images (the project's build passes it;
+                       the CI workflows do not, so a release never carries
+                       them). For the debug launches only: the boot
                        stage and one slot's build, and 16 bytes of zeros over
                        the other slot's vector table, so that slot holds no
                        image the boot stage would start and the unit runs the
@@ -139,6 +141,8 @@ def main():
     ap.add_argument("--boot", required=True, help="boot stage .hex, linked at 0x08000000")
     ap.add_argument("--out-dir", default=".")
     ap.add_argument("--name", default="LogAndStream_Shimmer3R")
+    ap.add_argument("--debug-images", action="store_true",
+                    help="also write the two per-slot debug images (never released)")
     args = ap.parse_args()
 
     try:
@@ -154,16 +158,20 @@ def main():
     out = Path(args.out_dir)
     combined = out / f"{args.name}_combined.hex"
     write_hex(combined, [(BOOT_ADDR, boot), (SLOT_A_ADDR, app_a), (SLOT_B_ADDR, app_b)])
-    spoil = bytes(16)  # SP and reset vector 0: the boot stage starts nothing there
-    write_hex(out / f"{args.name}_debug_slotA.hex",
-              [(BOOT_ADDR, boot), (SLOT_A_ADDR, app_a), (SLOT_B_ADDR, spoil)])
-    write_hex(out / f"{args.name}_debug_slotB.hex",
-              [(BOOT_ADDR, boot), (SLOT_A_ADDR, spoil), (SLOT_B_ADDR, app_b)])
+    if args.debug_images:
+        spoil = bytes(16)  # SP and reset vector 0: the boot stage starts nothing there
+        write_hex(out / f"{args.name}_debug_slotA.hex",
+                  [(BOOT_ADDR, boot), (SLOT_A_ADDR, app_a), (SLOT_B_ADDR, spoil)])
+        write_hex(out / f"{args.name}_debug_slotB.hex",
+                  [(BOOT_ADDR, boot), (SLOT_A_ADDR, spoil), (SLOT_B_ADDR, app_b)])
     print(f"fwu_make_images: boot stage {len(boot)} of {BOOT_MAX} bytes")
     print(f"fwu_make_images: slot A {len(app_a)} bytes, CRC-32 {crc_a:#010x}; "
           f"slot B {len(app_b)} bytes, CRC-32 {crc_b:#010x}; limit {IMAGE_MAX}")
-    print(f"fwu_make_images: wrote {combined.name}, {args.name}_debug_slotA.hex, "
-          f"{args.name}_debug_slotB.hex")
+    if args.debug_images:
+        print(f"fwu_make_images: wrote {combined.name}, {args.name}_debug_slotA.hex, "
+              f"{args.name}_debug_slotB.hex")
+    else:
+        print(f"fwu_make_images: wrote {combined.name}")
     return 0
 
 

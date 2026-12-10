@@ -87,9 +87,10 @@ void MX_IWDG_Init(void)
 
 /* USER CODE BEGIN 1 */
 
-/* Starts the watchdog. Once started it runs until the next reset, including
- * into ST's system bootloader, whose main loop refreshes it (DEV-1316 found it
- * doing so over SWD). */
+/* Starts the watchdog. Once started it runs until the next reset. The firmware
+ * never enters ST's system bootloader directly: 0x09 asks the boot stage,
+ * which enters it after a reset and before any watchdog is started, so a
+ * watchdog started here never runs into ST's bootloader. */
 void Watchdog_start(void)
 {
 #if defined(DEBUG)

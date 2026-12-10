@@ -27,6 +27,7 @@ _Static_assert(FWU_HANDOFF_ADDR + sizeof(fwu_handoff_t)
     "hand-off block must end at TAMP_BKP31R");
 
 static volatile bool flashReadError;
+static volatile bool flashReading; /* set around the update's own reads */
 static bool icacheStale;
 
 /* ---- flash, for the shared session --------------------------------------- */
@@ -68,8 +69,10 @@ static bool flashRead(uint32_t addr, void *dst, uint32_t len)
     icacheStale = false;
   }
   flashReadError = false;
+  flashReading = true;
   memcpy(dst, (const void *) addr, len);
   __DSB();
+  flashReading = false;
   return !flashReadError;
 }
 
@@ -120,9 +123,14 @@ static bool flashErasePage(uint32_t addr)
 
 static const fwu_flash_ops_t flashOps = { flashRead, flashWrite16, flashErasePage };
 
+/* Only a double error in one of the update's own reads (the records, or the
+ * other slot's image) is skipped: the read then fails and the update treats
+ * the data as invalid. A double error anywhere else - the running firmware's
+ * own code or constants - is not swallowed here, so the NMI handler falls
+ * through to its usual handling and the watchdog resets the chip. */
 bool FwUpdate_handleFlashEccNmi(void)
 {
-  if ((FLASH->ECCR & FLASH_ECCR_ECCD) != 0U)
+  if ((FLASH->ECCR & FLASH_ECCR_ECCD) != 0U && flashReading)
   {
     FLASH->ECCR = FLASH_ECCR_ECCD; /* write 1 to clear */
     flashReadError = true;

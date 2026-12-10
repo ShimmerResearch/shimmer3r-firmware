@@ -37,6 +37,9 @@ extern const fwu_flash_ops_t BootHw_flashOps;
 
 /* The flash read error handler sets this */
 extern volatile bool BootHw_flashReadError;
+/* true only while the boot stage reads flash through its own read functions:
+ * the NMI handler skips a double-ECC error only then */
+extern volatile bool BootHw_flashReading;
 
 /* Starts the watchdog with a long first timeout (about 65 s) that covers the
  * firmware's start-up; the firmware sets its own 10 s once started. Frozen
