@@ -161,6 +161,21 @@ static void resetChip(void)
   NVIC_SystemReset();
 }
 
+/* the boot stage compacts the records at the next reset */
+static void requestCompaction(void)
+{
+  volatile fwu_handoff_t *h = FwUpdate_handoff();
+
+  if (!ShimFwu_handoffValid(h))
+  {
+    h->resetCause = 0U;
+    h->bootloaderRequest = 0U;
+    h->failedStarts = 0U;
+  }
+  h->compactRequest = FWU_REQUEST_COMPACT;
+  ShimFwu_handoffSeal(h);
+}
+
 static const fwu_session_platform_t platform = {
   &flashOps,
   isSensing,
@@ -168,6 +183,7 @@ static const fwu_session_platform_t platform = {
   batteryMv,
   resetChip,
   FwUpdate_runningSlot,
+  requestCompaction,
 };
 
 /* ---- public ------------------------------------------------------------------ */
@@ -195,7 +211,15 @@ volatile fwu_handoff_t *FwUpdate_handoff(void)
 
 void FwUpdate_requestStBootloader(void)
 {
-  volatile fwu_handoff_t *h = FwUpdate_handoff();
+  volatile fwu_handoff_t *h;
+
+  /* the boot stage enters ST's bootloader only with external power: on
+   * battery the request would be a silent reboot, so it is ignored here */
+  if (!externalPower())
+  {
+    return;
+  }
+  h = FwUpdate_handoff();
 
   if (!ShimFwu_handoffValid(h))
   {

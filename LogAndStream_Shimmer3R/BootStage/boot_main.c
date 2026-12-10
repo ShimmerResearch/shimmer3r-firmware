@@ -219,8 +219,19 @@ static void boot_main(void)
   bool trialBlocked = false;
   bool recordsBlocked = false;
   bool compacted = false;
+  bool compactRequested;
   uint8_t outsideRoute;
   fwu_slot_image_t images[2];
+
+  /* The boot stage counts on the reset state: the 4 MHz MSIS clock, its own
+   * vectors, nothing else running. Entered any other way (ST's bootloader
+   * leaving by Go or DFU leave), start again from a reset. Every reset sets a
+   * flag in RCC_CSR and the boot stage clears them below, so none set means
+   * this start was a jump. */
+  if ((RCC->CSR & RESET_CAUSE_FLAGS) == 0U || (RCC->CFGR1 & RCC_CFGR1_SWS) != 0U)
+  {
+    NVIC_SystemReset();
+  }
 
   BootHw_init();
 
@@ -229,7 +240,11 @@ static void boot_main(void)
     h->bootloaderRequest = 0U;
     h->failedStarts = 0U;
     h->stBootloaderEntered = 0U;
+    h->compactRequest = 0U;
   }
+  /* the firmware asks for a compaction when a record would not write */
+  compactRequested = (h->compactRequest == FWU_REQUEST_COMPACT);
+  h->compactRequest = 0U;
   /* a new image found at this start came through ST's bootloader if the boot
    * stage entered it before this reset, otherwise through the dock (which
    * forces ST's bootloader with BOOT0 and NRST, so the boot stage never runs
@@ -260,7 +275,17 @@ static void boot_main(void)
     fwu_boot_inputs_t in;
 
     ShimFwu_scan(&BootHw_flashOps, &store, &state);
-    if (store.page != 0U && store.nextEntry > FWU_ENTRIES_PER_PAGE - FWU_COMPACT_BELOW_FREE)
+    if (compactRequested && store.page != 0U)
+    {
+      /* once: a failure shows up as a record that will not write */
+      compactRequested = false;
+      compacted = true;
+      (void) ShimFwu_compact(&BootHw_flashOps, &store, &state);
+    }
+    /* a nearly full page. Not in a start loop (the firmware has failed to
+     * get healthy twice): if the other page is bad, every try erases it */
+    else if (store.page != 0U && store.nextEntry > FWU_ENTRIES_PER_PAGE - FWU_COMPACT_BELOW_FREE
+        && h->failedStarts < 2U)
     {
       (void) ShimFwu_compact(&BootHw_flashOps, &store, &state);
     }
@@ -321,10 +346,16 @@ static void boot_main(void)
 
     case FWU_BOOT_ADOPT_AND_START:
       /* a new image from outside carries its route; the fallback none. If the
-       * record will not write the image is started anyway: it is adopted
-       * again at the next reset */
-      (void) record(FWU_REC_ADOPT, d.slot, (d.count != 0U) ? outsideRoute : 0U,
-          img->crc, img->length);
+       * record will not write, compact and try again like any other record;
+       * if it still will not write after a compaction, the image is started
+       * anyway, and adopted again at the next reset */
+      if (!record(FWU_REC_ADOPT, d.slot, (d.count != 0U) ? outsideRoute : 0U,
+              img->crc, img->length)
+          && !compacted)
+      {
+        recordFailed = true;
+        break;
+      }
       startSlot(d.slot);
 
     case FWU_BOOT_START:

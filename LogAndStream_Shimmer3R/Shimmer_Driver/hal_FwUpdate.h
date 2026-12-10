@@ -29,7 +29,8 @@ void FwUpdate_init(void);
 void FwUpdate_onMainLoopPass(void);
 
 /* Ask the boot stage for ST's system bootloader and reset (command 0x09, the
- * button hold). The boot stage enters it only with USB power or docked. */
+ * button hold). Only with USB power or docked, as the boot stage enters it only
+ * then: on battery the request is ignored, and the firmware carries on. */
 void FwUpdate_requestStBootloader(void);
 
 /* The hand-off block shared with the boot stage, in the RTC backup registers,
