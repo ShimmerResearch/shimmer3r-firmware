@@ -55,11 +55,21 @@ jobs:
           project-path: .
           project-target: '${{ env.PROJECT_DIR }}/${{ env.BUILD_CONFIG }}'
 
+      # DEV-699: the build makes the boot stage and the slot B build too
+      # (makefile.targets); the one release image is stamped and combined here
       - name: Check the image was produced
         run: |
           set -euo pipefail
-          HEX="$PROJECT_DIR/$BUILD_CONFIG/$PROJECT_DIR.hex"
-          [ -f "$HEX" ] || { echo "::error::$HEX was not produced"; exit 1; }
+          OUT="$PROJECT_DIR/$BUILD_CONFIG"
+          for f in "$OUT/$PROJECT_DIR.hex" "$OUT/SlotB/${PROJECT_DIR}_B.hex" \
+              "$OUT/BootStage/BootStage_Shimmer3R.hex"; do
+            [ -f "$f" ] || { echo "::error::$f was not produced"; exit 1; }
+          done
+          mkdir -p images
+          python3 scripts/fwu_make_images.py --app-a "$OUT/$PROJECT_DIR.hex" \
+            --app-b "$OUT/SlotB/${PROJECT_DIR}_B.hex" \
+            --boot "$OUT/BootStage/BootStage_Shimmer3R.hex" --out-dir images --name "$PROJECT_DIR"
+          HEX="images/${PROJECT_DIR}_combined.hex"
           ls -l "$HEX"
           {
             echo "### Shimmer3R $BUILD_CONFIG build"
@@ -74,5 +84,5 @@ jobs:
         with:
           overwrite: true  # a re-run uploads under the same name
           name: firmware-hex-${{ github.sha }}
-          path: ${{ env.PROJECT_DIR }}/${{ env.BUILD_CONFIG }}/${{ env.PROJECT_DIR }}.hex
+          path: images/${{ env.PROJECT_DIR }}_combined.hex
           retention-days: 14

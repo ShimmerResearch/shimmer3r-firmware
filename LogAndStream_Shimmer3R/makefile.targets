@@ -1,0 +1,97 @@
+# DEV-699: the boot stage, the slot B build and the release image, built by
+# this project's own build. CubeIDE's generated makefile (Debug/makefile,
+# Release/makefile) includes this file, so this is a section of the same build,
+# run in the configuration's output folder.
+#   LogAndStream_Shimmer3R.elf, .hex         the firmware for slot A (CubeIDE's
+#                                            own link, STM32U5A5VJTXQ_FLASH.ld)
+#   SlotB/LogAndStream_Shimmer3R_B.elf, .hex the same objects linked for slot B
+#                                            (STM32U5A5VJTXQ_FLASH_SLOT_B.ld)
+#   BootStage/BootStage_Shimmer3R.elf, .hex  the boot stage, from ../BootStage
+#   LogAndStream_Shimmer3R_combined.hex      the boot stage and both stamped
+#                                            builds: the one release file. The
+#                                            dock, ST's DFU and the factory
+#                                            flash it; an update over USB or
+#                                            Bluetooth sends the part for the
+#                                            slot the unit is not running from.
+#   LogAndStream_Shimmer3R_debug_slotA.hex,  the boot stage and one slot's
+#   LogAndStream_Shimmer3R_debug_slotB.hex   build, the other slot spoiled: what
+#                                            the slot A and slot B debug
+#                                            launches flash. Never released.
+# BootStage/ is not one of the project's source folders, so CubeIDE never
+# compiles it into the firmware. The firmware's vector table address and its
+# image header's link address both come from the link (g_pfnVectors), so the
+# same objects serve both slots. Stamping needs Python 3 (standard library
+# only); without it the combined image is skipped with a note, and the CI
+# workflows make it after the build.
+
+FWU_NAME      := LogAndStream_Shimmer3R
+FWU_BOOT_DIR  := ../BootStage
+FWU_LIB_DIR   := ../log-and-stream-common/FwUpdate
+FWU_OUT       := BootStage
+FWU_BOOT_ELF  := $(FWU_OUT)/BootStage_Shimmer3R.elf
+FWU_BOOT_HEX  := $(FWU_OUT)/BootStage_Shimmer3R.hex
+FWU_BOOT_OBJS := $(FWU_OUT)/boot_main.o $(FWU_OUT)/boot_hw.o \
+                 $(FWU_OUT)/fwu_image.o $(FWU_OUT)/fwu_records.o $(FWU_OUT)/fwu_boot.o
+FWU_HEADERS   := $(wildcard $(FWU_BOOT_DIR)/*.h) $(wildcard $(FWU_LIB_DIR)/*.h)
+
+FWU_B_OUT     := SlotB
+FWU_B_ELF     := $(FWU_B_OUT)/$(FWU_NAME)_B.elf
+FWU_B_HEX     := $(FWU_B_OUT)/$(FWU_NAME)_B.hex
+FWU_B_LD      := ../STM32U5A5VJTXQ_FLASH_SLOT_B.ld
+
+FWU_ARCH    := -mcpu=cortex-m33 -mthumb -mfloat-abi=soft
+FWU_CFLAGS  := $(FWU_ARCH) -Os -std=gnu11 -ffunction-sections -fdata-sections \
+               -Wall -Wextra -Werror -DSTM32U5A5xx -DSHIMMER3R \
+               -I$(FWU_BOOT_DIR) -I../log-and-stream-common \
+               -I../Drivers/CMSIS/Device/ST/STM32U5xx/Include -I../Drivers/CMSIS/Include
+FWU_LDFLAGS := $(FWU_ARCH) -nostartfiles --specs=nano.specs -Wl,--gc-sections \
+               -T$(FWU_BOOT_DIR)/bootstage.ld -Wl,-Map=$(FWU_OUT)/BootStage_Shimmer3R.map
+
+# The slot B link: the generated makefile's link flags for the firmware (the
+# same in Debug and Release), with the slot B linker script
+FWU_B_LDFLAGS := -mcpu=cortex-m33 --specs=nosys.specs -Wl,-Map="$(FWU_B_OUT)/$(FWU_NAME)_B.map" \
+                 -Wl,--gc-sections -static --specs=nano.specs -mfpu=fpv5-sp-d16 \
+                 -mfloat-abi=hard -mthumb -u _printf_float \
+                 -Wl,--start-group -lc -lm -Wl,--end-group
+
+# python3, else python, whichever actually runs (the Windows store alias does not)
+FWU_PYTHON := $(firstword $(foreach p,python3 python,$(if $(shell $(p) -c "print(1)" 2>/dev/null),$(p))))
+
+$(FWU_OUT)/fwu_%.o: $(FWU_LIB_DIR)/shimmer_fwu_%.c $(FWU_HEADERS)
+	@mkdir -p $(FWU_OUT)
+	arm-none-eabi-gcc $(FWU_CFLAGS) -c $< -o $@
+
+$(FWU_OUT)/boot_%.o: $(FWU_BOOT_DIR)/boot_%.c $(FWU_HEADERS)
+	@mkdir -p $(FWU_OUT)
+	arm-none-eabi-gcc $(FWU_CFLAGS) -c $< -o $@
+
+$(FWU_BOOT_ELF): $(FWU_BOOT_OBJS) $(FWU_BOOT_DIR)/bootstage.ld
+	arm-none-eabi-gcc $(FWU_LDFLAGS) $(FWU_BOOT_OBJS) -o $@
+	arm-none-eabi-size $@
+
+$(FWU_BOOT_HEX): $(FWU_BOOT_ELF)
+	arm-none-eabi-objcopy -O ihex $< $@
+
+$(FWU_B_ELF): $(OBJS) $(USER_OBJS) $(FWU_B_LD) objects.list
+	@mkdir -p $(FWU_B_OUT)
+	arm-none-eabi-gcc -o "$@" @"objects.list" $(USER_OBJS) $(LIBS) -T"$(FWU_B_LD)" $(FWU_B_LDFLAGS)
+	arm-none-eabi-size $@
+
+$(FWU_B_HEX): $(FWU_B_ELF)
+	arm-none-eabi-objcopy -O ihex $< $@
+
+fwu-images: $(FWU_BOOT_HEX) $(FWU_NAME).hex $(FWU_B_HEX)
+ifeq ($(FWU_PYTHON),)
+	@echo "makefile.targets: Python 3 not found, so $(FWU_NAME)_combined.hex and the debug images were not made"
+else
+	$(FWU_PYTHON) ../../scripts/fwu_make_images.py --app-a $(FWU_NAME).hex --app-b $(FWU_B_HEX) \
+		--boot $(FWU_BOOT_HEX) --out-dir . --name $(FWU_NAME) --debug-images
+endif
+
+fwu-clean:
+	-rm -rf $(FWU_OUT) $(FWU_B_OUT) $(FWU_NAME)_combined.hex $(FWU_NAME)_debug_slot?.hex
+
+secondary-outputs: fwu-images
+clean: fwu-clean
+
+.PHONY: fwu-images fwu-clean
