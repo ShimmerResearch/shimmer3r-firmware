@@ -990,6 +990,11 @@ void JumpToBootloaderIfRequired(void)
       {
         //Button pressed for long enough, jump to bootloader
         JumpToBootloader();
+        /* DEV-699: back here only on battery, where the request is ignored.
+         * Clear the hold so the boot LEDs stop showing the bootloader entry
+         * and show the boot stages and errors again. */
+        shimmerStatus.bslCheckTimeMs = 0;
+        break;
       }
     }
   }
