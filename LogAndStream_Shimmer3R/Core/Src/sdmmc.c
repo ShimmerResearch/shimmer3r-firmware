@@ -23,6 +23,7 @@
 /* USER CODE BEGIN 0 */
 #include "bsp_driver_sd.h"
 #include "gpio.h"
+#include "sd_diskio.h"
 #include "stdio.h"
 #include "ux_device_msc.h"
 extern STATTypeDef stat;
@@ -58,6 +59,10 @@ void MX_SDMMC1_SD_Init(void)
   //Initialise will fail if an SD card is not detected
   LogAndStream_checkSdInSlot();
   shimmerStatus.sdBadFile = 1;
+  /* A bring-up: the card is worth accessing again, even if it timed out
+   * before. If it fails to initialise, hsd1.Instance is left NULL, and every
+   * access fails at once on that instead (DEV-1746). */
+  SD_clearTimeoutLatch();
   if (shimmerStatus.sdInserted)
   {
     /* USER CODE END SDMMC1_Init 1 */
