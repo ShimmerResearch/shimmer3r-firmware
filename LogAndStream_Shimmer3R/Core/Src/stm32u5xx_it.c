@@ -26,6 +26,7 @@
 #include <Boards/shimmer_boards.h>
 
 #include "app_usbx_device.h" // add this include so we can query USBX state
+#include "hal_FwUpdate.h"
 
 /* USER CODE END Includes */
 
@@ -98,7 +99,13 @@ extern PCD_HandleTypeDef hpcd_USB_OTG_HS;
 void NMI_Handler(void)
 {
   /* USER CODE BEGIN NonMaskableInt_IRQn 0 */
-
+  /* DEV-699: a flash read that fails the error check (a write torn by a
+   * power cut, in the update records or a holding area) is noted, and the
+   * reader treats what it read as invalid */
+  if (FwUpdate_handleFlashEccNmi())
+  {
+    return;
+  }
   /* USER CODE END NonMaskableInt_IRQn 0 */
   /* USER CODE BEGIN NonMaskableInt_IRQn 1 */
   while (1)

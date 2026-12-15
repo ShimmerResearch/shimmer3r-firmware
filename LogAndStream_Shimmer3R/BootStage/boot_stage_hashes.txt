@@ -1,0 +1,11 @@
+# DEV-699: the boot stage's bytes, one line per BOOT_STAGE_VERSION (boot_main.c).
+# Units updated over USB or Bluetooth keep the boot stage they have, so one
+# version must mean one boot stage. CI (scripts/fwu_make_images.py --boot-hashes)
+# fails the build if the boot stage it built differs from the hash here for its
+# version. A boot stage that changes needs a new BOOT_STAGE_VERSION and a new
+# line; a released line never changes. The hash is of CI's build (the
+# toolchain in xanderhendriks/action-build-stm32cubeide), which a local build
+# need not match.
+#
+# version  sha256 of the boot stage block (0x08000000 up to its end)
+1 6b9973f59f0e6a416dd8d06fbbd12c719d1816e3f04ccf8061b08ba469aa39ec
