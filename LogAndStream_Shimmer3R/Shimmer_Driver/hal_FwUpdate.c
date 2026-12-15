@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "FwUpdate/shimmer_fwu_flashread.h"
 #include "FwUpdate/shimmer_fwu_handoff.h"
 #include "FwUpdate/shimmer_fwu_layout.h"
 #include "FwUpdate/shimmer_fwu_session.h"
@@ -92,7 +93,7 @@ static bool flashRead(uint32_t addr, void *dst, uint32_t len)
   clearFlashEcc();
   flashReadError = false;
   flashReading = true;
-  memcpy(dst, (const void *) addr, len);
+  ShimFwu_copyFlash((uint8_t *) dst, addr, len); /* loads that can be stepped over */
   __DSB();
   __ISB();
   flashReading = false;
@@ -187,26 +188,22 @@ __attribute__((naked)) static void faultEntry(void)
                  "b FwUpdate_faultC\n");
 }
 
-/* During a flagged read, a bus error is that read's error: noted, and the read
- * resumed after the faulting load (its data is discarded). Anything else goes
- * to the firmware's own handler for that fault. */
+/* During a flagged read, a precise bus error at a flash address is that read's
+ * error: noted, and the read resumed after the faulting load, whose data is
+ * discarded (the reads are built for that: FwUpdate/shimmer_fwu_flashread.h).
+ * Anything else goes to the firmware's own handler for that fault. */
 void FwUpdate_faultC(uint32_t *frame)
 {
   uint32_t cfsr = SCB->CFSR;
-  const uint32_t busErrors = SCB_CFSR_PRECISERR_Msk | SCB_CFSR_IMPRECISERR_Msk;
+  uint32_t bfar = SCB->BFAR;
 
-  if (flashReading && (cfsr & busErrors) != 0U)
+  if (flashReading && ShimFwu_isFlashReadBusError(cfsr, bfar))
   {
     SCB->CFSR = cfsr & SCB_CFSR_BUSFAULTSR_Msk; /* write 1 to clear */
     SCB->HFSR = SCB_HFSR_FORCED_Msk;
     clearFlashEcc();
     flashReadError = true;
-    if ((cfsr & SCB_CFSR_PRECISERR_Msk) != 0U)
-    {
-      /* the stacked PC is the faulting load: step over it, 16 or 32 bits */
-      uint16_t op = *(const volatile uint16_t *) frame[6];
-      frame[6] += ((op & 0xF800U) >= 0xE800U) ? 4U : 2U;
-    }
+    ShimFwu_stepOverLoad(frame); /* the stacked PC is the faulting load */
     return;
   }
   if ((__get_IPSR() & 0x1FFU) == VECTOR_BUSFAULT)

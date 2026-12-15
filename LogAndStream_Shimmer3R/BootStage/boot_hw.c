@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "FwUpdate/shimmer_fwu_flashread.h"
 #include "FwUpdate/shimmer_fwu_handoff.h"
 #include "FwUpdate/shimmer_fwu_image.h"
 #include "FwUpdate/shimmer_fwu_layout.h"
@@ -157,7 +158,14 @@ static bool hwImageCrc(uint32_t addr, uint32_t length, uint32_t *crc)
   crcStart();
   for (uint32_t a = addr; a < addr + length; a += 4U)
   {
-    CRC->DR = (a == field) ? 0xFFFFFFFFUL : *(volatile const uint32_t *) a;
+    /* every word loaded, the CRC field included, so no load is conditional */
+    uint32_t w = ShimFwu_loadFlashWord(a);
+
+    if (a == field)
+    {
+      w = 0xFFFFFFFFUL;
+    }
+    CRC->DR = w;
   }
   *crc = crcFinish();
   return readEnd();
@@ -183,8 +191,25 @@ bool BootHw_imageCrc(uint32_t addr, uint32_t length, uint32_t *crc)
   {
     return hwImageCrc(addr, length, crc);
   }
+  /* the software CRC over copies, so every flash load is one that can be
+   * stepped over (shimmer_fwu_flashread.h) */
+  const uint32_t field = FWU_IMAGE_HEADER_OFFSET + 16U; /* offset of imageCrc32 */
+  uint8_t buf[64];
+  uint32_t c = 0U;
+
   readBegin();
-  *crc = ShimFwu_imageCrc((const uint8_t *) addr, length);
+  for (uint32_t off = 0U; off < length; off += sizeof(buf))
+  {
+    uint32_t n = (length - off < sizeof(buf)) ? length - off : sizeof(buf);
+
+    ShimFwu_copyFlash(buf, addr + off, n);
+    if (field >= off && field < off + n)
+    {
+      memset(&buf[field - off], 0xFF, 4U); /* the field never straddles a chunk */
+    }
+    c = ShimFwu_crc32(c, buf, n);
+  }
+  *crc = c;
   return readEnd();
 }
 
@@ -293,7 +318,7 @@ static bool flashWait(void)
 static bool flashRead(uint32_t addr, void *dst, uint32_t len)
 {
   readBegin();
-  memcpy(dst, (const void *) addr, len);
+  ShimFwu_copyFlash((uint8_t *) dst, addr, len);
   return readEnd();
 }
 

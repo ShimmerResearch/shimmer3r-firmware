@@ -20,10 +20,9 @@
 /* Includes ------------------------------------------------------------------*/
 #include "iwdg.h"
 
+/* USER CODE BEGIN 0 */
 #include "FwUpdate/shimmer_fwu_handoff.h"
 #include "hal_FwUpdate.h"
-
-/* USER CODE BEGIN 0 */
 
 /* DEV-699: how the watchdog is fed.
  *

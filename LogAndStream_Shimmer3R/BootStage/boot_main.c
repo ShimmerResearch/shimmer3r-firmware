@@ -21,6 +21,7 @@
 #include <string.h>
 
 #include "FwUpdate/shimmer_fwu_boot.h"
+#include "FwUpdate/shimmer_fwu_flashread.h"
 #include "FwUpdate/shimmer_fwu_handoff.h"
 #include "FwUpdate/shimmer_fwu_image.h"
 #include "FwUpdate/shimmer_fwu_layout.h"
@@ -133,9 +134,10 @@ void Fault_HandlerC(uint32_t *frame);
 /* A double error on a data read may also raise a bus error. With interrupts
  * masked, as they are for the whole boot stage, it arrives as a HardFault
  * (escalated) rather than a BusFault; both run this. While the boot stage
- * reads flash, a bus error is that read's error: noted, and the read
- * resumed after the faulting load (its data is discarded). Anything else
- * resets the chip. */
+ * reads flash, a precise bus error at a flash address is that read's error:
+ * noted, and the read resumed after the faulting load, whose data is
+ * discarded. The reads are built for that (FwUpdate/shimmer_fwu_flashread.h:
+ * plain loads, no write-back). Anything else resets the chip. */
 __attribute__((naked)) void Fault_Handler(void)
 {
   __asm volatile("tst lr, #4      \n"
@@ -148,20 +150,15 @@ __attribute__((naked)) void Fault_Handler(void)
 void Fault_HandlerC(uint32_t *frame)
 {
   uint32_t cfsr = SCB->CFSR;
-  const uint32_t busErrors = SCB_CFSR_PRECISERR_Msk | SCB_CFSR_IMPRECISERR_Msk;
+  uint32_t bfar = SCB->BFAR;
 
-  if (BootHw_flashReading && (cfsr & busErrors) != 0U)
+  if (BootHw_flashReading && ShimFwu_isFlashReadBusError(cfsr, bfar))
   {
     SCB->CFSR = cfsr & SCB_CFSR_BUSFAULTSR_Msk; /* write 1 to clear */
     SCB->HFSR = SCB_HFSR_FORCED_Msk;
     BootHw_clearFlashEcc();
     BootHw_flashReadError = true;
-    if ((cfsr & SCB_CFSR_PRECISERR_Msk) != 0U)
-    {
-      /* the stacked PC is the faulting load: step over it, 16 or 32 bits */
-      uint16_t op = *(const volatile uint16_t *) frame[6];
-      frame[6] += ((op & 0xF800U) >= 0xE800U) ? 4U : 2U;
-    }
+    ShimFwu_stepOverLoad(frame); /* the stacked PC is the faulting load */
     return;
   }
   NVIC_SystemReset();
