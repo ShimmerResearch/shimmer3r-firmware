@@ -4,12 +4,12 @@ The Shimmer3R boot stage: the first 32 KB of flash, run first at every reset,
 never updated in the field. It checks the firmware in slot A (`0x08008000`) and
 slot B (`0x08200000`), starts the confirmed one, puts a new one on trial or
 falls back to the previous one, and otherwise starts ST's system bootloader or
-a low-power wait for USB power. It writes the update records and nothing else:
+a low-power wait that USB power, the dock or the button ends. It writes the update records and nothing else:
 it never erases or copies a firmware image.
 
 | File | What it does |
 |---|---|
-| `boot_main.c` | Vector table, start-up, the decision loop, the jump |
+| `boot_main.c` | Vector table, start-up, the NMI and fault handlers, the hand-off block, the jump. The loop itself is `ShimFwu_bootRun()` in common, where the host tests run it |
 | `boot_hw.c`, `boot_hw.h` | Pins, tick, CRC peripheral, flash (status pages only), watchdog, the low-power wait, at register level |
 | `bootstage.ld` | Linker script: 32 KB of flash at `0x08000000`, 32 KB of SRAM1 |
 

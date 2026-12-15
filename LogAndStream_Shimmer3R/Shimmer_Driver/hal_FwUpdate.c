@@ -1,7 +1,8 @@
 /*
  * hal_FwUpdate.c
  *
- * See hal_FwUpdate.h. Not run on hardware yet.
+ * See hal_FwUpdate.h. Run on units on the DEV-1667 bench from 10 December
+ * 2026.
  */
 
 #include "hal_FwUpdate.h"
@@ -17,11 +18,16 @@
 #include "log_and_stream_externs.h"
 #include "log_and_stream_includes.h"
 #include "stm32u5xx_hal.h"
+#include "stm32u5xx_it.h"
 
 #define FLASH_BANK2_ADDR 0x08200000UL
+#define VECTOR_WORDS     148U /* g_pfnVectors in startup_stm32u5a5vjtxq.s */
+#define VECTOR_HARDFAULT 3U
+#define VECTOR_BUSFAULT  5U
 
 _Static_assert(FWU_HANDOFF_ADDR == TAMP_BASE + offsetof(TAMP_TypeDef, BKP24R),
     "hand-off block must start at TAMP_BKP24R");
+_Static_assert(sizeof(fwu_handoff_t) == FWU_HANDOFF_WORDS * 4U, "hand-off block size");
 _Static_assert(FWU_HANDOFF_ADDR + sizeof(fwu_handoff_t)
         == TAMP_BASE + offsetof(TAMP_TypeDef, BKP31R) + 4U,
     "hand-off block must end at TAMP_BKP31R");
@@ -29,6 +35,10 @@ _Static_assert(FWU_HANDOFF_ADDR + sizeof(fwu_handoff_t)
 static volatile bool flashReadError;
 static volatile bool flashReading; /* set around the update's own reads */
 static bool icacheStale;
+/* the boot stage did not serve a compaction request made before this start:
+ * a restart would not help, so the firmware does not restart again for it */
+static bool compactionOutstanding;
+static uint32_t ramVectors[VECTOR_WORDS] __attribute__((aligned(1024)));
 
 /* ---- flash, for the shared session --------------------------------------- */
 
@@ -57,6 +67,17 @@ static bool writable(uint32_t addr, uint32_t len)
       || (addr >= FWU_STATUS_PAGE1_ADDR && end <= FWU_STATUS_PAGE2_ADDR + FWU_FLASH_PAGE_SIZE);
 }
 
+static void clearFlashEcc(void)
+{
+  FLASH->ECCR |= FLASH_ECCR_ECCD | FLASH_ECCR_ECCC; /* write 1 to clear */
+  (void) FLASH->ECCR;                               /* and wait for it */
+  __DSB();
+}
+
+/* A read the flash error check may fail (a write torn by a power cut): any
+ * flag left from before is cleared first, so a latched correction (ECCC)
+ * cannot hide this read's double error (ECCD); after it, the loads are waited
+ * for and a pending NMI taken while the read is still flagged */
 static bool flashRead(uint32_t addr, void *dst, uint32_t len)
 {
   if (icacheStale)
@@ -68,10 +89,12 @@ static bool flashRead(uint32_t addr, void *dst, uint32_t len)
     (void) HAL_ICACHE_Invalidate();
     icacheStale = false;
   }
+  clearFlashEcc();
   flashReadError = false;
   flashReading = true;
   memcpy(dst, (const void *) addr, len);
   __DSB();
+  __ISB();
   flashReading = false;
   return !flashReadError;
 }
@@ -123,20 +146,74 @@ static bool flashErasePage(uint32_t addr)
 
 static const fwu_flash_ops_t flashOps = { flashRead, flashWrite16, flashErasePage };
 
-/* Only a double error in one of the update's own reads (the records, or the
- * other slot's image) is skipped: the read then fails and the update treats
- * the data as invalid. A double error anywhere else - the running firmware's
- * own code or constants - is not swallowed here, so the NMI handler falls
- * through to its usual handling and the watchdog resets the chip. */
+/* Only an error in one of the flagged reads (the records, the other slot's
+ * image, infomem) is skipped: the read then fails and its reader treats the
+ * data as invalid. While such a read runs, any NMI is taken as its error,
+ * whatever ECCD says by then: the U5 may raise the NMI twice for one error,
+ * the second time with ECCD already cleared. An error anywhere else - the
+ * running firmware's own code or constants - is not swallowed here, so the
+ * NMI handler falls through to its usual handling and the watchdog resets the
+ * chip. */
 bool FwUpdate_handleFlashEccNmi(void)
 {
-  if ((FLASH->ECCR & FLASH_ECCR_ECCD) != 0U && flashReading)
+  if (flashReading)
   {
-    FLASH->ECCR = FLASH_ECCR_ECCD; /* write 1 to clear */
+    clearFlashEcc();
     flashReadError = true;
     return true;
   }
   return false;
+}
+
+bool FwUpdate_readFlash(uint32_t addr, void *dst, uint32_t len)
+{
+  return flashRead(addr, dst, len);
+}
+
+/* ---- a bus error on a flagged read ----------------------------------------- */
+
+void FwUpdate_faultC(uint32_t *frame);
+
+/* The double error of a data read may also raise a bus error: a BusFault, or a
+ * HardFault where it escalates. The firmware's own handlers (stm32u5xx_it.c)
+ * stop for good, so these two vectors point here, from a copy of the vector
+ * table in RAM. The stacked frame is on whichever stack was in use. */
+__attribute__((naked)) static void faultEntry(void)
+{
+  __asm volatile("tst lr, #4      \n"
+                 "ite eq          \n"
+                 "mrseq r0, msp   \n"
+                 "mrsne r0, psp   \n"
+                 "b FwUpdate_faultC\n");
+}
+
+/* During a flagged read, a bus error is that read's error: noted, and the read
+ * resumed after the faulting load (its data is discarded). Anything else goes
+ * to the firmware's own handler for that fault. */
+void FwUpdate_faultC(uint32_t *frame)
+{
+  uint32_t cfsr = SCB->CFSR;
+  const uint32_t busErrors = SCB_CFSR_PRECISERR_Msk | SCB_CFSR_IMPRECISERR_Msk;
+
+  if (flashReading && (cfsr & busErrors) != 0U)
+  {
+    SCB->CFSR = cfsr & SCB_CFSR_BUSFAULTSR_Msk; /* write 1 to clear */
+    SCB->HFSR = SCB_HFSR_FORCED_Msk;
+    clearFlashEcc();
+    flashReadError = true;
+    if ((cfsr & SCB_CFSR_PRECISERR_Msk) != 0U)
+    {
+      /* the stacked PC is the faulting load: step over it, 16 or 32 bits */
+      uint16_t op = *(const volatile uint16_t *) frame[6];
+      frame[6] += ((op & 0xF800U) >= 0xE800U) ? 4U : 2U;
+    }
+    return;
+  }
+  if ((__get_IPSR() & 0x1FFU) == VECTOR_BUSFAULT)
+  {
+    BusFault_Handler();
+  }
+  HardFault_Handler();
 }
 
 /* ---- the rest of the platform ---------------------------------------------- */
@@ -159,6 +236,35 @@ static uint16_t batteryMv(void)
 static void resetChip(void)
 {
   NVIC_SystemReset();
+}
+
+/* a CONFIRM or RESULT that would not write: the boot stage writes it after
+ * its compaction */
+static void keepRecord(uint32_t pendingRecord)
+{
+  volatile fwu_handoff_t *h = FwUpdate_handoff();
+
+  if (!ShimFwu_handoffValid(h))
+  {
+    h->resetCause = 0U;
+    h->bootloaderRequest = 0U;
+    h->failedStarts = 0U;
+  }
+  h->pendingRecord = pendingRecord;
+  ShimFwu_handoffSeal(h);
+}
+
+/* After a record would not write, with no session open and nothing sensing:
+ * restart, so the boot stage compacts the records without a power cycle,
+ * which may clear the hand-off block. Not if a compaction asked for before
+ * this start was not done: the boot stage could not, and restarting again
+ * would only loop. */
+static void restartForRecords(void)
+{
+  if (!compactionOutstanding)
+  {
+    NVIC_SystemReset();
+  }
 }
 
 /* the boot stage compacts the records at the next reset */
@@ -184,6 +290,8 @@ static const fwu_session_platform_t platform = {
   resetChip,
   FwUpdate_runningSlot,
   requestCompaction,
+  keepRecord,
+  restartForRecords,
 };
 
 /* ---- public ------------------------------------------------------------------ */
@@ -193,8 +301,25 @@ fwu_slot_t FwUpdate_runningSlot(void)
   return ShimFwu_slotAt((uint32_t) g_pfnVectors);
 }
 
+void FwUpdate_installFaultHandlers(void)
+{
+  uint32_t primask = __get_PRIMASK();
+
+  memcpy(ramVectors, g_pfnVectors, sizeof(ramVectors));
+  ramVectors[VECTOR_HARDFAULT] = (uint32_t) faultEntry;
+  ramVectors[VECTOR_BUSFAULT] = (uint32_t) faultEntry;
+  __disable_irq();
+  SCB->VTOR = (uint32_t) ramVectors;
+  __DSB();
+  __ISB();
+  __set_PRIMASK(primask);
+}
+
 void FwUpdate_init(void)
 {
+  volatile fwu_handoff_t *h = FwUpdate_handoff();
+
+  compactionOutstanding = ShimFwu_handoffValid(h) && h->compactRequest == FWU_REQUEST_COMPACT;
   ShimFwu_sessionInit(&platform);
 }
 
@@ -207,6 +332,34 @@ volatile fwu_handoff_t *FwUpdate_handoff(void)
   (void) RCC->APB3ENR;
   SET_BIT(PWR->DBPR, PWR_DBPR_DBP);
   return FWU_HANDOFF;
+}
+
+void FwUpdate_saveHandoff(uint32_t saved[FWU_HANDOFF_WORDS])
+{
+  const volatile uint32_t *w = (const volatile uint32_t *) FwUpdate_handoff();
+
+  for (uint32_t i = 0U; i < FWU_HANDOFF_WORDS; i++)
+  {
+    saved[i] = w[i];
+  }
+}
+
+void FwUpdate_restoreHandoff(const uint32_t saved[FWU_HANDOFF_WORDS])
+{
+  volatile fwu_handoff_t *h = FwUpdate_handoff();
+  fwu_handoff_t before;
+
+  memcpy(&before, saved, sizeof(before));
+  /* only a block that was valid, and only if the reset cleared it */
+  if (ShimFwu_handoffValid(&before) && !ShimFwu_handoffValid(h))
+  {
+    volatile uint32_t *w = (volatile uint32_t *) h;
+
+    for (uint32_t i = 0U; i < FWU_HANDOFF_WORDS; i++)
+    {
+      w[i] = saved[i];
+    }
+  }
 }
 
 void FwUpdate_requestStBootloader(void)

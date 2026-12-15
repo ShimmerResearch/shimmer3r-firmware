@@ -21,8 +21,9 @@
 # compiles it into the firmware. The firmware's vector table address and its
 # image header's link address both come from the link (g_pfnVectors), so the
 # same objects serve both slots. Stamping needs Python 3 (standard library
-# only); without it the combined image is skipped with a note, and the CI
-# workflows make it after the build.
+# only); without it the combined and debug images are skipped with a note and
+# any from an earlier build deleted, and the CI workflows make them after the
+# build.
 
 FWU_NAME      := LogAndStream_Shimmer3R
 FWU_BOOT_DIR  := ../BootStage
@@ -72,7 +73,10 @@ $(FWU_BOOT_ELF): $(FWU_BOOT_OBJS) $(FWU_BOOT_DIR)/bootstage.ld
 $(FWU_BOOT_HEX): $(FWU_BOOT_ELF)
 	arm-none-eabi-objcopy -O ihex $< $@
 
-$(FWU_B_ELF): $(OBJS) $(USER_OBJS) $(FWU_B_LD) objects.list
+# makefile too: the generated link line for slot A is in it, and a change of
+# link flags there must relink slot B (fwu_make_images.py then checks the two
+# builds still differ only by the slot offset)
+$(FWU_B_ELF): $(OBJS) $(USER_OBJS) $(FWU_B_LD) objects.list makefile
 	@mkdir -p $(FWU_B_OUT)
 	arm-none-eabi-gcc -o "$@" @"objects.list" $(USER_OBJS) $(LIBS) -T"$(FWU_B_LD)" $(FWU_B_LDFLAGS)
 	arm-none-eabi-size $@
@@ -83,6 +87,8 @@ $(FWU_B_HEX): $(FWU_B_ELF)
 fwu-images: $(FWU_BOOT_HEX) $(FWU_NAME).hex $(FWU_B_HEX)
 ifeq ($(FWU_PYTHON),)
 	@echo "makefile.targets: Python 3 not found, so $(FWU_NAME)_combined.hex and the debug images were not made"
+	@echo "makefile.targets: the ones from an earlier build are deleted, so no launch flashes old code"
+	-rm -f $(FWU_NAME)_combined.hex $(FWU_NAME)_debug_slot?.hex
 else
 	$(FWU_PYTHON) ../../scripts/fwu_make_images.py --app-a $(FWU_NAME).hex --app-b $(FWU_B_HEX) \
 		--boot $(FWU_BOOT_HEX) --out-dir . --name $(FWU_NAME) --debug-images

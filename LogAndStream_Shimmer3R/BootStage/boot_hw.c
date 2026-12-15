@@ -5,7 +5,8 @@
  * low-power wait, at register level. The core runs on the reset clock (MSIS
  * 4 MHz) throughout.
  *
- * Not bench-tested yet. Points to confirm against RM0456 are marked RM0456.
+ * Run on units on the DEV-1667 bench from 10 December 2026. Points still to
+ * confirm against RM0456 are marked RM0456.
  */
 
 #include "boot_hw.h"
@@ -81,6 +82,18 @@ bool BootHw_isButtonPressed(void)
   return (GPIOA->IDR & (1UL << PIN_USER_BTN)) != 0U;
 }
 
+bool BootHw_isDockedAtEntry(void)
+{
+  RCC->AHB2ENR1 |= RCC_AHB2ENR1_GPIOAEN;
+  (void) RCC->AHB2ENR1;
+  pinInput(PIN_DOCK_DETECT, 0U);
+  for (volatile uint32_t i = 0U; i < 200U; i++)
+  {
+    /* the input settles; the dock drives the line hard */
+  }
+  return BootHw_isDocked();
+}
+
 bool BootHw_buttonHeldMs(uint32_t ms)
 {
   for (uint32_t t = 0U; t < ms; t += 100U)
@@ -110,20 +123,44 @@ static uint32_t crcFinish(void)
   return ~CRC->DR;
 }
 
+/* Around every flagged read: clear any error flag left from before, so a
+ * latched correction (ECCC) cannot hide the double error (ECCD) of this read;
+ * after it, wait for the loads and let a pending NMI be taken while the flag
+ * is still set */
+static void readBegin(void)
+{
+  BootHw_clearFlashEcc();
+  BootHw_flashReadError = false;
+  BootHw_flashReading = true;
+}
+
+static bool readEnd(void)
+{
+  __DSB();
+  __ISB();
+  BootHw_flashReading = false;
+  return !BootHw_flashReadError;
+}
+
+void BootHw_clearFlashEcc(void)
+{
+  FLASH->ECCR |= FLASH_ECCR_ECCD | FLASH_ECCR_ECCC; /* write 1 to clear */
+  (void) FLASH->ECCR;                               /* and wait for it */
+  __DSB();
+}
+
 static bool hwImageCrc(uint32_t addr, uint32_t length, uint32_t *crc)
 {
   const uint32_t field = addr + FWU_IMAGE_HEADER_OFFSET + 16U; /* offset of imageCrc32 */
 
-  BootHw_flashReadError = false;
-  BootHw_flashReading = true;
+  readBegin();
   crcStart();
   for (uint32_t a = addr; a < addr + length; a += 4U)
   {
     CRC->DR = (a == field) ? 0xFFFFFFFFUL : *(volatile const uint32_t *) a;
   }
   *crc = crcFinish();
-  BootHw_flashReading = false;
-  return !BootHw_flashReadError;
+  return readEnd();
 }
 
 static void crcSelfTest(void)
@@ -146,11 +183,9 @@ bool BootHw_imageCrc(uint32_t addr, uint32_t length, uint32_t *crc)
   {
     return hwImageCrc(addr, length, crc);
   }
-  BootHw_flashReadError = false;
-  BootHw_flashReading = true;
+  readBegin();
   *crc = ShimFwu_imageCrc((const uint8_t *) addr, length);
-  BootHw_flashReading = false;
-  return !BootHw_flashReadError;
+  return readEnd();
 }
 
 /* ---- init ----------------------------------------------------------------- */
@@ -208,13 +243,18 @@ void BootHw_deinit(void)
 /* ---- flash ---------------------------------------------------------------- */
 
 /* RM0456: whether program and erase are allowed in voltage range 4, the reset
- * range, is to be confirmed. Range 3 is set before the first write either way. */
+ * range, is to be confirmed. Range 3 is set before the first write either way,
+ * and waited for as the HAL does: the regulator ready (VOSRDY), then the range
+ * in use (ACTVOSRDY). */
 static void flashVoltage(void)
 {
   if (!flashVoltageSet)
   {
     PWR->VOSR = (PWR->VOSR & ~PWR_VOSR_VOS_Msk) | PWR_VOSR_VOS_0; /* range 3 */
     while ((PWR->VOSR & PWR_VOSR_VOSRDY) == 0U)
+    {
+    }
+    while ((PWR->SVMSR & PWR_SVMSR_ACTVOSRDY) == 0U)
     {
     }
     flashVoltageSet = true;
@@ -252,12 +292,9 @@ static bool flashWait(void)
 
 static bool flashRead(uint32_t addr, void *dst, uint32_t len)
 {
-  BootHw_flashReadError = false;
-  BootHw_flashReading = true;
+  readBegin();
   memcpy(dst, (const void *) addr, len);
-  __DSB();
-  BootHw_flashReading = false;
-  return !BootHw_flashReadError;
+  return readEnd();
 }
 
 static bool flashWrite16(uint32_t addr, const void *src)

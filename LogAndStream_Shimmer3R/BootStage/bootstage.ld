@@ -61,6 +61,15 @@ SECTIONS
     _ebss = .;
   } >RAM
 
+  /* not zeroed at start: words that must survive the boot stage's own reset */
+  .noinit (NOLOAD) :
+  {
+    . = ALIGN(4);
+    *(.noinit)
+    *(.noinit*)
+    . = ALIGN(4);
+  } >RAM
+
   /DISCARD/ :
   {
     *(.init) *(.fini) *(.init_array*) *(.fini_array*) *(.preinit_array*)

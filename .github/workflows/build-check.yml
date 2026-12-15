@@ -68,7 +68,8 @@ jobs:
           mkdir -p images
           python3 scripts/fwu_make_images.py --app-a "$OUT/$PROJECT_DIR.hex" \
             --app-b "$OUT/SlotB/${PROJECT_DIR}_B.hex" \
-            --boot "$OUT/BootStage/BootStage_Shimmer3R.hex" --out-dir images --name "$PROJECT_DIR"
+            --boot "$OUT/BootStage/BootStage_Shimmer3R.hex" --out-dir images --name "$PROJECT_DIR" \
+            --boot-hashes "$PROJECT_DIR/BootStage/boot_stage_hashes.txt"
           HEX="images/${PROJECT_DIR}_combined.hex"
           ls -l "$HEX"
           {

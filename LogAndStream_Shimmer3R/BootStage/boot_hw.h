@@ -24,6 +24,10 @@ bool BootHw_isDocked(void);        /* PA1 high */
 bool BootHw_isUsbPowered(void);    /* PA9 high */
 bool BootHw_isButtonPressed(void); /* PA6 high */
 bool BootHw_buttonHeldMs(uint32_t ms);
+/* PA1 read before BootHw_init(), whatever state a jump left the pin in */
+bool BootHw_isDockedAtEntry(void);
+/* Clears the flash error-check flags (ECCD and ECCC) and waits for the clear */
+void BootHw_clearFlashEcc(void);
 
 /* CRC-32 of an image in flash, with its header's CRC field counted as
  * 0xFFFFFFFF (shimmer_fwu_image.h). Uses the CRC peripheral if its self-test
@@ -37,8 +41,9 @@ extern const fwu_flash_ops_t BootHw_flashOps;
 
 /* The flash read error handler sets this */
 extern volatile bool BootHw_flashReadError;
-/* true only while the boot stage reads flash through its own read functions:
- * the NMI handler skips a double-ECC error only then */
+/* true only while the boot stage reads flash through its own read functions
+ * (the records, and every read of a slot's image): the NMI and fault handlers
+ * treat an error as that read's only then */
 extern volatile bool BootHw_flashReading;
 
 /* Starts the watchdog with a long first timeout (about 65 s) that covers the
