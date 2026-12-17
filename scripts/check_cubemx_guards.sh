@@ -90,6 +90,7 @@ require      "$B/Core/Src/rtc.c"     "RTC_SHIFTADD1S_RESET, (uint32_t) (32768 - 
 require      "$B/Core/Src/sdmmc.c"   "hsd1.Instance = NULL"          "hot-swap tolerance, no Error_Handler() on SD init"
 require      "$B/Core/Src/sdmmc.c"   "hsd1.Init.ClockDiv = 1;"       "DEV-1390 24 MHz while the card is in Default Speed (25 MHz max)"
 require      "$B/Core/Src/sdmmc.c"   "(void) SD_enterHighSpeed();"   "DEV-1390 48 MHz only after the card switches to High Speed"
+require      "$B/Core/Src/sdmmc.c"   "SDMMC_CLOCK_POWER_SAVE_ENABLE" "DEV-1404 SDMMC1_CK stops while the bus is idle (about 10 mA)"
 require      "$B/FATFS/Target/sd_diskio.c" "hsd1.Instance == NULL"   "DEV-1390 FatFs fails fast on a card that did not initialise"
 require_re   "$B/FATFS/Target/sd_diskio.c" "^#define SD_TIMEOUT[[:space:]]+\(5U" "DEV-1746 5 s SD wait (the generated 30 s held the task loop for minutes)"
 require      "$B/FATFS/Target/sd_diskio.c" "SD_latchTimeout();"      "DEV-1746 a wait that runs out fails every later access fast"

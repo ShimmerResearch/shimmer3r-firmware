@@ -68,7 +68,9 @@ void MX_SDMMC1_SD_Init(void)
     /* USER CODE END SDMMC1_Init 1 */
     hsd1.Instance = SDMMC1;
     hsd1.Init.ClockEdge = SDMMC_CLOCK_EDGE_RISING;
-    hsd1.Init.ClockPowerSave = SDMMC_CLOCK_POWER_SAVE_DISABLE;
+    /* DEV-1404: SDMMC1_CK runs only while the bus is busy. A free-running
+     * 48 MHz clock cost about 10 mA, idle or logging. The .ioc matches. */
+    hsd1.Init.ClockPowerSave = SDMMC_CLOCK_POWER_SAVE_ENABLE;
     hsd1.Init.BusWide = SDMMC_BUS_WIDE_4B;
     hsd1.Init.HardwareFlowControl = SDMMC_HARDWARE_FLOW_CONTROL_ENABLE;
     /* SD_CLKDIV_DEFAULT_SPEED: see SD_enterHighSpeed() */
