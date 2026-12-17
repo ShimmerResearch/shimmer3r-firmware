@@ -39,6 +39,10 @@ extern volatile  UINT  WriteStatus, ReadStatus;
 /* USER CODE END lastSection */
 
 DRESULT SD_read (BYTE, BYTE*, DWORD, UINT);
+/* Ends the latch a missed SD_TIMEOUT sets in sd_diskio.c, so the card is
+ * accessed again. Only a bring-up calls it (MX_SDMMC1_SD_Init()): nothing
+ * short of a power cycle and re-identify recovers such a card (DEV-1746). */
+void SD_clearTimeoutLatch(void);
 #if _USE_WRITE == 1
 DRESULT SD_write (BYTE, const BYTE*, DWORD, UINT);
 #endif /* _USE_WRITE == 1 */
