@@ -1342,22 +1342,34 @@ void btInitCommands(void)
   if (btInitCmdsStep == SET_CYSPP_PACKETIZATION)
   {
     incrementBtInitCmdsStep();
-    printf("Set CYSPP packetization: immediate\r\n");
-    /* The factory default is Anticipate with a 20-byte target - sized for the
-     * minimum GATT MTU of 23 - so the module ships sensor data as 20-byte
-     * notifications even when the client has negotiated a large MTU (Android
-     * Chrome asks for 517, Windows ~527). At the 7.5 ms connection interval
-     * hosts negotiate, that caps BLE throughput at roughly 5-20 KB/s, which is
-     * exactly the ceiling measured on the bench.
+    printf("Set CYSPP packetization: anticipate, 128 bytes\r\n");
+    /* Anticipate mode: send when 128 bytes have collected, or after 10 ms with
+     * no new UART data (DEV-1622).
      *
-     * Immediate mode transmits whatever is buffered each time the stack can
-     * take a packet. During bulk transfer the 2 Mbaud host UART outruns the
-     * radio, so transmissions naturally grow to the negotiated MTU payload (up
-     * to the module's 128-byte UART RX buffer per packet). Small LiteProtocol
-     * responses go out at once rather than being held for an anticipation
-     * window, so command latency improves too. The remaining arguments are
-     * unused in this mode but must be valid: wait 1 ms, length 128, EOP 0x0D
-     * (the factory default).
+     * The module holds each chunk of UART data for CYSPP in a buffer from a
+     * small pool until the next connection event sends it. In immediate mode
+     * every data packet is a chunk of its own (11 bytes at a time for one
+     * sensor at 256 Hz), so on a long connection interval (30 ms from macOS,
+     * 60 ms from a Windows PC with nothing stored for the unit) a stream takes
+     * every buffer. A GATT request from the host, such as the Device Name read
+     * macOS sends by itself after connecting, then gets no response. The host
+     * holds every later write behind it and drops the link after the 30 s ATT
+     * timeout. Collecting 128 bytes per chunk leaves buffers free: on an IF820
+     * DVK at a 60 ms interval the read was answered 8 of 8 times during a
+     * 256 Hz stream (0 of 8 in immediate mode), and 4 of 4 at 10 KB/s. It does
+     * not cover a saturated link, such as an SD transfer over BLE, where reads
+     * still go unanswered; that needs a fix in the module's firmware.
+     *
+     * 128 bytes is the most the module accepts. The factory default, a 20-byte
+     * target sized for the minimum GATT MTU of 23, capped BLE throughput at
+     * roughly 5-20 KB/s; at 128 bytes a saturated link measured the same as
+     * immediate mode on the DVK (106-113 against 112-114 KB/s).
+     *
+     * The cost is latency. While streaming, data waits until 128 bytes have
+     * collected (about 45 ms for one sensor at 256 Hz), and a reply with
+     * nothing after it, such as an ACK, waits for the 10 ms idle time. A host
+     * must treat the link as a byte stream: one notification can carry several
+     * packets, or end part-way through one.
      *
      * This setting does NOT govern the classic-SPP transparent bridge: on
      * module FW v1.4.18.18 a Windows HCI capture (2026-09-07) showed the
@@ -1371,7 +1383,7 @@ void btInitCommands(void)
      * config-flash endurance once per power-up for nothing - the module resets
      * to factory packetization on reboot and this sequence always runs again
      * before data mode can engage. */
-    ezs_cmd_p_cyspp_set_packetization(0, 1, 128, 0x0D);
+    ezs_cmd_p_cyspp_set_packetization(1, 10, 128, 0x0D);
     return;
   }
 
