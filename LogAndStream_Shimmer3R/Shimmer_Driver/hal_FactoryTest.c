@@ -843,6 +843,13 @@ void sd_card_test(void)
   }
   else
   {
+    /* DEV-699: the card goes back to the link that owned it after the test.
+     * Board_sd2Mcu() makes the MCU the owner, and Board_sd2Pc() hands the
+     * card to the dock: with USB-C the owner, that left USB up with the
+     * owner MCU, so the USB-only commands (the firmware update, 0x0C)
+     * answered BAD_CMD until the next plug, dock or stream stop. */
+    uint8_t ownerBefore = shimmerStatus.sdOwner;
+
     if (shimmerStatus.docked)
     {
       Board_sd2Mcu();
@@ -862,10 +869,12 @@ void sd_card_test(void)
       shimmerStatus.testResult |= S3R_TEST_0013;
     }
 
-    if (shimmerStatus.docked)
+    if (shimmerStatus.docked && ownerBefore != SD_OWNER_USB)
     {
-      Board_sd2Pc();
+      Board_sd2Pc(); /* the dock's again */
     }
+    /* with USB the owner, the card stays with the MCU, as USB's drive needs */
+    shimmerStatus.sdOwner = ownerBefore;
   }
 }
 
@@ -1350,6 +1359,10 @@ void print_chip_test_result(const char *testId,
   ShimFactoryTest_sendReport(buffer);
 }
 
+/* the Bluetooth report gave up waiting on a line that never went: set while
+ * the radio still holds it */
+static bool factoryTestBtGivenUp;
+
 void ShimFactoryTest_sendReportImpl(const char *str, factory_test_target_t factoryTestTarget)
 {
   switch (factoryTestTarget)
@@ -1368,13 +1381,23 @@ void ShimFactoryTest_sendReportImpl(const char *str, factory_test_target_t facto
     }
     break;
   case PRINT_TO_BT_UART:
-    ShimBt_writeToTxBufAndSend((uint8_t *) str, strlen(str), SHIMMER_CMD);
-    /* wait for the message to go, for at most 5 s: the factory test runs in
-     * a watchdog bracket (TASK_FACTORY_TEST), so a radio that never takes it
-     * must not hold the test, and the unit, for ever (DEV-699) */
-    for (uint32_t waitedMs = 0U;
-         ShimBt_getUsedSpaceInBtTxBuf() > 0 && waitedMs < 5000U; waitedMs += 100U)
+    /* After one line has waited 5 s without going, the radio is not taking
+     * them (a host that disconnected mid-test): the rest of the report is
+     * dropped rather than waited for line by line, which in a long test adds
+     * up past the watchdog's limit (DEV-699) */
+    if (factoryTestBtGivenUp && ShimBt_getUsedSpaceInBtTxBuf() > 0)
     {
+      break;
+    }
+    factoryTestBtGivenUp = false; /* the radio has taken it all since */
+    ShimBt_writeToTxBufAndSend((uint8_t *) str, strlen(str), SHIMMER_CMD);
+    for (uint32_t waitedMs = 0U; ShimBt_getUsedSpaceInBtTxBuf() > 0; waitedMs += 100U)
+    {
+      if (waitedMs >= 5000U)
+      {
+        factoryTestBtGivenUp = true;
+        break;
+      }
       HAL_Delay(100);
     }
     break;
