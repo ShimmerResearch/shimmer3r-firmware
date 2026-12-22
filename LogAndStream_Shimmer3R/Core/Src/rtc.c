@@ -891,4 +891,16 @@ uint8_t RTC_isRwcTimeSet(void)
   return HAL_RTCEx_BKUPRead(&hrtc, RTC_STATUS_REG) == RTC_STATUS_TIME_OK;
 }
 
+/* DEV-1824: kept in a backup register because it has to outlast the reboots it
+ * counts. A loss of power clears it. */
+uint32_t RTC_getBtRebootCount(void)
+{
+  return HAL_RTCEx_BKUPRead(&hrtc, RTC_BT_REBOOTS_REG);
+}
+
+void RTC_setBtRebootCount(uint32_t count)
+{
+  HAL_RTCEx_BKUPWrite(&hrtc, RTC_BT_REBOOTS_REG, count);
+}
+
 /* USER CODE END 1 */
