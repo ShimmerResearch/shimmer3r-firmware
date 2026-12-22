@@ -90,10 +90,11 @@ __attribute__((section(".isr_vector"), used)) static const boot_vector_block_t b
 
 static fwu_store_t store;
 static fwu_state_t state;
-/* set just before the boot stage resets because VTOR was not the boot
- * address, and checked after: if a real reset ever left VTOR elsewhere, the
- * boot stage would otherwise reset for ever. Survives the reset in SRAM. */
-static uint32_t vtorResetMarker __attribute__((section(".noinit")));
+/* set just before the boot stage resets because it was not entered from a
+ * reset, and checked after: if a real reset ever left the state looking
+ * otherwise, the boot stage would reset for ever. Survives the reset in
+ * SRAM. */
+static uint32_t entryResetMarker __attribute__((section(".noinit")));
 
 void Reset_Handler(void)
 {
@@ -121,6 +122,18 @@ void Reset_Handler(void)
 void NMI_Handler(void)
 {
   if (BootHw_flashReading)
+  {
+    BootHw_clearFlashEcc();
+    BootHw_flashReadError = true;
+    return;
+  }
+  /* The NMI of a read's last load may come after the read is over. An error
+   * outside the boot stage's own code is one of its reads (records, a holding
+   * area, the app slot), whose checks (the record CRC, the image CRC) reject
+   * what it read: cleared, and the boot stage goes on. A reset here would
+   * meet the same error at every start. An error in the boot stage itself,
+   * or an NMI with no flash error, resets. */
+  if ((FLASH->ECCR & FLASH_ECCR_ECCD_Msk) != 0U && !BootHw_eccErrorInBootStage())
   {
     BootHw_clearFlashEcc();
     BootHw_flashReadError = true;
@@ -260,26 +273,34 @@ static void boot_main(void)
 
   /* The boot stage counts on the reset state: the 4 MHz MSIS clock, its own
    * vectors, nothing else running. Entered any other way (ST's bootloader
-   * leaving by Go or DFU leave, DEV-1316), start again from a reset. Every
+   * leaving by Go or DFU leave, DEV-1316), it starts again from a reset. Every
    * reset sets a flag in RCC_CSR and the boot stage clears them below, so none
-   * set means this start was a jump. A clock other than MSIS means the same. */
-  if ((RCC->CSR & RESET_CAUSE_FLAGS) == 0U || (RCC->CFGR1 & RCC_CFGR1_SWS) != 0U)
+   * set means this start was a jump; so does a clock other than MSIS, or VTOR
+   * away from the boot address (a Go whose reset flags are still set: a
+   * release from before the boot stage never clears them).
+   *
+   * Not while docked: the dock may still hold BOOT0 high, and a reset would go
+   * back into ST's bootloader. And only once, in case a real reset ever left
+   * the state looking otherwise. Then the boot stage puts the reset state back
+   * itself: the clocks, and VTOR at its own vectors, so its fault handlers are
+   * the ones that run. */
+  bool fromReset = (RCC->CSR & RESET_CAUSE_FLAGS) != 0U
+      && (RCC->CFGR1 & RCC_CFGR1_SWS) == 0U && SCB->VTOR == BOOT_ADDRESS;
+
+  if (!fromReset)
   {
-    NVIC_SystemReset();
+    if (entryResetMarker != VTOR_RESET_MARKER && !BootHw_isDockedAtEntry())
+    {
+      entryResetMarker = VTOR_RESET_MARKER;
+      __DSB();
+      NVIC_SystemReset();
+    }
+    BootHw_restoreResetClock();
   }
-  /* So does VTOR away from the boot address, which catches a Go whose reset
-   * flags are still set (a release from before the boot stage never clears
-   * them, and its jump to ST's bootloader runs on MSIS). Not while docked: the
-   * dock may still hold BOOT0 high, and a reset would go back into ST's
-   * bootloader. And only once: after that reset VTOR is the boot address. */
-  if (SCB->VTOR != BOOT_ADDRESS && vtorResetMarker != VTOR_RESET_MARKER
-      && !BootHw_isDockedAtEntry())
-  {
-    vtorResetMarker = VTOR_RESET_MARKER;
-    __DSB();
-    NVIC_SystemReset();
-  }
-  vtorResetMarker = 0U;
+  entryResetMarker = 0U;
+  SCB->VTOR = BOOT_ADDRESS;
+  __DSB();
+  __ISB();
 
   BootHw_init();
 
@@ -294,10 +315,15 @@ static void boot_main(void)
   h->resetCause = RCC->CSR & RESET_CAUSE_FLAGS;
   RCC->CSR |= RCC_CSR_RMVF;
   run.stBootloaderRequested = (h->bootloaderRequest == FWU_REQUEST_ST_BOOTLOADER);
-  /* a reset the firmware chose, or one under a debugger (each relaunch is a
-   * start that may never get healthy): not a failed start */
-  countThisStart = (h->bootloaderRequest != FWU_REQUEST_PLAIN_RESET)
-      && (DCB->DHCSR & DCB_DHCSR_C_DEBUGEN_Msk) == 0U;
+  /* the reset after a copy, only to leave the watchdog behind: copy nothing */
+  run.noCopy = (h->bootloaderRequest == FWU_REQUEST_NO_COPY);
+  /* A reset the firmware chose, or the boot stage's own, is not a failed
+   * start. A start under a debugger is counted (a debugger that left
+   * C_DEBUGEN set would otherwise stop the count for good), but never sends
+   * the unit to ST's bootloader (ShimFwu_decide), so relaunching a debug
+   * session does not. */
+  countThisStart = (h->bootloaderRequest != FWU_REQUEST_PLAIN_RESET) && !run.noCopy;
+  run.debuggerAttached = (DCB->DHCSR & DCB_DHCSR_C_DEBUGEN_Msk) != 0U;
   h->bootloaderRequest = 0U;
   ShimFwu_handoffSeal(h);
 
@@ -327,6 +353,16 @@ static void boot_main(void)
   if (run.pendingRecordServed)
   {
     h->pendingRecord = 0U;
+  }
+  /* A copy started the watchdog, which cannot be stopped: ST's bootloader and
+   * the wait would be reset out of. The boot stage leaves through a reset,
+   * which stops it, and the next start copies nothing and goes there. */
+  if ((d.action == FWU_BOOT_ENTER_ST_BOOTLOADER || d.action == FWU_BOOT_WAIT_FOR_POWER)
+      && BootHw_watchdogStarted())
+  {
+    h->bootloaderRequest = FWU_REQUEST_NO_COPY;
+    ShimFwu_handoffSeal(h);
+    NVIC_SystemReset();
   }
   switch (d.action)
   {

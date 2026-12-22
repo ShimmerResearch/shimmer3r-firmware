@@ -56,11 +56,21 @@ extern volatile bool BootHw_flashReadError;
 extern volatile bool BootHw_flashReading;
 /* Clears the flash error flags (ECCD, ECCC) and waits for the clear */
 void BootHw_clearFlashEcc(void);
+/* The double error in ECCR is in the boot stage's own code or constants (bank
+ * 1 below the app slot), or in ST's system flash: not one of its reads */
+bool BootHw_eccErrorInBootStage(void);
 
 /* Starts the watchdog with a long first timeout (about 65 s) that covers the
  * firmware's start-up; the firmware sets its own 10 s once started. Frozen
  * while a debugger has the core halted. */
 void BootHw_startWatchdog(void);
+/* The boot stage started the watchdog at this reset (a copy does, before it
+ * touches the app slot) */
+bool BootHw_watchdogStarted(void);
+/* Puts the clocks back as they are at reset (MSIS at 4 MHz, prescalers at 1,
+ * no voltage boost): for an entry that was not a reset and cannot be made one
+ * (docked, with BOOT0 perhaps still high) */
+void BootHw_restoreResetClock(void);
 
 /* Stop mode until USB power, the dock or the button, then a reset. Does not
  * return. */

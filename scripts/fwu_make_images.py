@@ -9,19 +9,24 @@ Takes the firmware's .hex (linked at 0x08008000) and the boot stage's .hex
   <name>_combined.hex  the boot stage and the stamped firmware. What the dock,
                        ST's DFU, the factory and a debug session flash.
 
-The combined image carries a start-address record (type 05) with the boot
-stage's reset vector, so a debug session that honours it starts in the boot
-stage, as the unit does.
+Both images carry a start-address record (type 05) with the boot stage's
+reset vector, so a debug session or a programmer's "start" that honours it
+starts in the boot stage, as the unit does, never in the firmware past it.
 
 Checks that fail the build:
-  - a hex with no end-of-file record (a file cut short), a record shorter than
-    its own byte count, or two records that give one address different bytes;
-  - an image too short to hold its header, or whose header names another link
-    address;
+  - a hex with no end-of-file record (a file cut short), anything after it, a
+    record shorter than its own byte count, or two records that give one
+    address different bytes;
+  - with --app-elf / --boot-elf, a hex whose bytes are not exactly the .elf's
+    loadable bytes (a record missing, a tail cut at a record boundary);
+  - an image too short to hold its header, a header with the wrong magic,
+    header version, product or link address, or a stack pointer or reset
+    vector the boot stage would refuse;
   - with --boot-hashes, a boot stage whose bytes differ from the hash recorded
     for its BOOT_STAGE_VERSION (CI only: a local toolchain may compile it
-    differently). Units updated over USB or Bluetooth keep the boot stage they
-    have, so one version must mean one boot stage.
+    differently), or a version listed twice. Units updated over USB or
+    Bluetooth keep the boot stage they have, so one version must mean one boot
+    stage.
 
 The header layout and the CRC rule are in log-and-stream-common
 docs/SHIMMER3R_FIRMWARE_UPDATE.md section 3: the standard CRC-32 (zlib) over the
@@ -46,6 +51,8 @@ BOOT_MAX = 32 * 1024
 HEADER_OFFSET = 0x400
 HEADER_SIZE = 32
 HEADER_MAGIC = 0x46523353  # "S3RF"
+HEADER_VERSION = 1
+PRODUCT_SHIMMER3R = 1
 LENGTH_FIELD = HEADER_OFFSET + 12
 CRC_FIELD = HEADER_OFFSET + 16
 LINK_FIELD = HEADER_OFFSET + 20
@@ -81,6 +88,8 @@ def read_hex(path):
         payload = raw[4:4 + count]
         if (sum(raw) & 0xFF) != 0:
             raise ImageError(f"{path}:{lineno}: bad checksum")
+        if eof:
+            raise ImageError(f"{path}:{lineno}: a record after the end-of-file record")
         if rtype == 0x00:
             for i, b in enumerate(payload):
                 a = base + addr + i
@@ -89,7 +98,6 @@ def read_hex(path):
                 data[a] = b
         elif rtype == 0x01:
             eof = True
-            break
         elif rtype == 0x02:
             base = ((payload[0] << 8) | payload[1]) << 4
         elif rtype == 0x04:
@@ -103,6 +111,52 @@ def read_hex(path):
     if not data:
         raise ImageError(f"{path}: no data")
     return data
+
+
+def elf_load_bytes(path):
+    """ELF32 little-endian -> {address: byte} of every byte objcopy -O ihex
+    writes: each allocated section with contents, at its load address (its
+    place in a loadable segment). Padding between sections is not written."""
+    raw = Path(path).read_bytes()
+    if raw[:4] != b"\x7fELF" or raw[4] != 1 or raw[5] != 1:
+        raise ImageError(f"{path}: not a 32-bit little-endian ELF file")
+    phoff, shoff = struct.unpack_from("<II", raw, 28)
+    phentsize, phnum, shentsize, shnum = struct.unpack_from("<HHHH", raw, 42)
+    segments = []
+    for i in range(phnum):
+        p_type, p_offset, _vaddr, p_paddr, p_filesz = struct.unpack_from("<IIIII", raw, phoff + i * phentsize)
+        if p_type == 1 and p_filesz != 0:  # PT_LOAD with bytes in the file
+            segments.append((p_offset, p_filesz, p_paddr))
+    data = {}
+    for i in range(shnum):
+        _name, sh_type, sh_flags, _addr, sh_offset, sh_size = struct.unpack_from("<IIIIII", raw, shoff + i * shentsize)
+        if sh_type == 8 or not (sh_flags & 0x2) or sh_size == 0:  # NOBITS, or not SHF_ALLOC
+            continue
+        seg = next((sg for sg in segments if sg[0] <= sh_offset < sg[0] + sg[1]), None)
+        if seg is None:
+            continue
+        lma = seg[2] + (sh_offset - seg[0])
+        for j in range(sh_size):
+            data[lma + j] = raw[sh_offset + j]
+    if not data:
+        raise ImageError(f"{path}: no loadable bytes")
+    return data
+
+
+def check_against_elf(data, elf_path, what):
+    """The hex holds the .elf's loadable bytes, all of them and nothing else"""
+    elf = elf_load_bytes(elf_path)
+    missing = sorted(a for a in elf if a not in data)
+    if missing:
+        raise ImageError(f"{what}: {len(missing)} bytes of {elf_path} are not in the hex, "
+                         f"the first at {missing[0]:#010x} (a record missing, or a cut tail)")
+    extra = sorted(a for a in data if a not in elf)
+    if extra:
+        raise ImageError(f"{what}: the hex has {len(extra)} bytes {elf_path} does not, "
+                         f"the first at {extra[0]:#010x}")
+    differ = sorted(a for a in elf if data[a] != elf[a])
+    if differ:
+        raise ImageError(f"{what}: the hex differs from {elf_path} at {differ[0]:#010x}")
 
 
 def to_block(data, start, limit, what):
@@ -122,13 +176,23 @@ def stamp(app):
     if len(app) < HEADER_OFFSET + HEADER_SIZE:
         raise ImageError(f"the firmware is {len(app)} bytes, too short to hold its header "
                          f"(at +{HEADER_OFFSET:#x}, {HEADER_SIZE} bytes)")
-    magic, = struct.unpack_from("<I", app, HEADER_OFFSET)
+    magic, hver, product = struct.unpack_from("<IHH", app, HEADER_OFFSET)
     if magic != HEADER_MAGIC:
         raise ImageError(f"no image header at +{HEADER_OFFSET:#x} (magic {magic:#010x})")
+    if hver != HEADER_VERSION:
+        raise ImageError(f"header version {hver}, expected {HEADER_VERSION}")
+    if product != PRODUCT_SHIMMER3R:
+        raise ImageError(f"header product {product}, expected {PRODUCT_SHIMMER3R} (Shimmer3R)")
     link, = struct.unpack_from("<I", app, LINK_FIELD)
     if link != APP_ADDR:
         raise ImageError(f"the header says the firmware is linked for {link:#010x}, "
                          f"expected {APP_ADDR:#010x}")
+    # what the boot stage and End check before they start or install one
+    sp, reset = struct.unpack_from("<II", app, 0)
+    if (sp & 0xFF000000) != 0x20000000:
+        raise ImageError(f"initial stack pointer {sp:#010x} is not in SRAM")
+    if not APP_ADDR <= reset < APP_ADDR + len(app):
+        raise ImageError(f"reset vector {reset:#010x} is outside the image")
     struct.pack_into("<I", app, LENGTH_FIELD, len(app))
     struct.pack_into("<I", app, CRC_FIELD, 0xFFFFFFFF)
     crc = zlib.crc32(app) & 0xFFFFFFFF
@@ -146,6 +210,9 @@ def check_boot_hash(boot, hashes_path):
         line = line.split("#", 1)[0].strip()
         if line:
             v, h = line.split()
+            if int(v) in pinned:
+                # a later line must never replace a released one
+                raise ImageError(f"{hashes_path}: version {v} is listed twice")
             pinned[int(v)] = h.lower()
     if version not in pinned:
         raise ImageError(f"boot stage version {version} has no hash in {hashes_path}: "
@@ -187,14 +254,22 @@ def main():
     ap.add_argument("--boot", required=True, help="boot stage .hex, linked at 0x08000000")
     ap.add_argument("--out-dir", default=".")
     ap.add_argument("--name", default="LogAndStream_Shimmer3R")
+    ap.add_argument("--app-elf", help="the firmware's .elf: the hex must hold exactly its loadable bytes")
+    ap.add_argument("--boot-elf", help="the boot stage's .elf, the same for its hex")
     ap.add_argument("--boot-hashes",
                     help="file of '<boot stage version> <sha256>' lines the boot stage "
                          "must match (CI)")
     args = ap.parse_args()
 
     try:
-        app = to_block(read_hex(args.app), APP_ADDR, APP_MAX, "the firmware")
-        boot = to_block(read_hex(args.boot), BOOT_ADDR, BOOT_MAX, "the boot stage")
+        app_data = read_hex(args.app)
+        boot_data = read_hex(args.boot)
+        if args.app_elf:
+            check_against_elf(app_data, args.app_elf, "the firmware")
+        if args.boot_elf:
+            check_against_elf(boot_data, args.boot_elf, "the boot stage")
+        app = to_block(app_data, APP_ADDR, APP_MAX, "the firmware")
+        boot = to_block(boot_data, BOOT_ADDR, BOOT_MAX, "the boot stage")
         crc = stamp(app)
         boot_note = ""
         if args.boot_hashes:
@@ -207,8 +282,11 @@ def main():
     out = Path(args.out_dir)
     update = out / f"{args.name}_update.hex"
     combined = out / f"{args.name}_combined.hex"
-    write_hex(update, [(APP_ADDR, app)])
     boot_reset, = struct.unpack_from("<I", boot, 4)  # the boot stage's reset vector
+    # The update image goes only to a unit that has the boot stage, and starts
+    # there too: a start at the firmware itself would skip the boot stage's
+    # checks, its watchdog and its start count.
+    write_hex(update, [(APP_ADDR, app)], boot_reset)
     write_hex(combined, [(BOOT_ADDR, boot), (APP_ADDR, app)], boot_reset)
     print(f"fwu_make_images: boot stage {len(boot)} of {BOOT_MAX} bytes{boot_note}; "
           f"firmware {len(app)} of {APP_MAX} bytes, CRC-32 {crc:#010x}")

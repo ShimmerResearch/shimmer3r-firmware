@@ -143,6 +143,7 @@ jobs:
             [ -f "$f" ] || { echo "::error::$f was not produced"; exit 1; }
           done
           python3 scripts/fwu_make_images.py --app "$APP_HEX" --boot "$BOOT_HEX" \
+            --app-elf "$OUT/${{ env.PROJECT_DIR }}.elf" --boot-elf "$OUT/BootStage/BootStage_Shimmer3R.elf" \
             --out-dir build --name "${{ env.PROJECT_DIR }}" \
             --boot-hashes "${{ env.PROJECT_DIR }}/BootStage/boot_stage_hashes.txt"
           NAME="${{ env.TAG_PREFIX }}${{ steps.get_version.outputs.version }}"

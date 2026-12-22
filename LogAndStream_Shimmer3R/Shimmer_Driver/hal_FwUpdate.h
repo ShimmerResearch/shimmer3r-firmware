@@ -43,6 +43,10 @@ void FwUpdate_requestStBootloader(void);
  * the start that follows as a failed one. Does not return. */
 void FwUpdate_plannedReset(void) __attribute__((noreturn));
 
+/* The USB drive was read or written (from the MSC storage callbacks): the
+ * firmware's own restarts wait until it has been quiet for 10 s */
+void FwUpdate_noteHostCardAccess(void);
+
 /* The hand-off block shared with the boot stage, in the RTC backup registers,
  * with access to them turned on. Safe to call before the HAL is up. */
 volatile fwu_handoff_t *FwUpdate_handoff(void);

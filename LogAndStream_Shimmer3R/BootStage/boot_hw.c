@@ -54,6 +54,7 @@ volatile bool BootHw_flashReadError;
 volatile bool BootHw_flashReading;
 static bool crcPeripheralOk;
 static bool flashVoltageSet;
+static bool watchdogStarted;
 
 /* ---- pins, tick and the watchdog feed -------------------------------------- */
 
@@ -165,10 +166,34 @@ static void readBegin(void)
   BootHw_flashReading = true;
 }
 
+/* A latched correction (ECCC) may stop a later double error (ECCD) from being
+ * recorded, so a long read clears a correction as it goes, and notes a double
+ * error it finds before its NMI */
+static void checkFlashEcc(void)
+{
+  uint32_t eccr = FLASH->ECCR;
+
+  if ((eccr & (FLASH_ECCR_ECCC_Msk | FLASH_ECCR_ECCD_Msk)) != 0U)
+  {
+    if ((eccr & FLASH_ECCR_ECCD_Msk) != 0U)
+    {
+      BootHw_flashReadError = true;
+    }
+    BootHw_clearFlashEcc();
+  }
+}
+
+/* The NMI of the last load's error may come a few cycles after the load: the
+ * flag stays set while the loads are waited for and some cycles more, and a
+ * double error the NMI has not reported yet is read from ECCD itself */
 static bool readEnd(void)
 {
   __DSB();
   __ISB();
+  for (volatile uint32_t i = 0U; i < 8U; i++)
+  {
+  }
+  checkFlashEcc();
   BootHw_flashReading = false;
   return !BootHw_flashReadError;
 }
@@ -178,6 +203,17 @@ void BootHw_clearFlashEcc(void)
   FLASH->ECCR |= FLASH_ECCR_ECCD | FLASH_ECCR_ECCC; /* write 1 to clear */
   (void) FLASH->ECCR;                               /* and wait for it */
   __DSB();
+}
+
+bool BootHw_eccErrorInBootStage(void)
+{
+  uint32_t eccr = FLASH->ECCR;
+
+  /* the system flash (ST's ROM), or bank 1 below the app slot: the boot stage's
+   * own code and constants */
+  return (eccr & FLASH_ECCR_SYSF_ECC_Msk) != 0U
+      || ((eccr & FLASH_ECCR_BK_ECC_Msk) == 0U
+          && (eccr & FLASH_ECCR_ADDR_ECC_Msk) < (FWU_APP_ADDR - FLASH_BASE));
 }
 
 static bool hwImageCrc(uint32_t addr, uint32_t length, uint32_t *crc)
@@ -196,6 +232,10 @@ static bool hwImageCrc(uint32_t addr, uint32_t length, uint32_t *crc)
       w = 0xFFFFFFFFUL;
     }
     CRC->DR = w;
+    if ((a & 0xFFUL) == 0U)
+    {
+      checkFlashEcc();
+    }
     if ((a & 0x3FFUL) == 0U)
     {
       BootHw_feedWatchdog();
@@ -242,6 +282,7 @@ bool BootHw_imageCrc(uint32_t addr, uint32_t length, uint32_t *crc)
       memset(&buf[field - off], 0xFF, 4U); /* the field never straddles a chunk */
     }
     c = ShimFwu_crc32(c, buf, n);
+    checkFlashEcc();
     BootHw_feedWatchdog();
   }
   *crc = c;
@@ -357,7 +398,7 @@ static void flashClearErrors(void)
   FLASH->NSSR = FLASH_ERRORS | FLASH_NSSR_EOP; /* write 1 to clear */
 }
 
-static bool flashWait(uint32_t limitMs)
+static bool flashIdle(uint32_t limitMs)
 {
   uint32_t ms = 0U;
 
@@ -367,6 +408,28 @@ static bool flashWait(uint32_t limitMs)
     {
       return false;
     }
+  }
+  return true;
+}
+
+/* Before an operation: unlocked, nothing running, and the error flags left
+ * from before cleared, not counted against this operation */
+static bool flashPrepare(void)
+{
+  if (!flashUnlock() || !flashIdle(WAIT_ERASE_MS))
+  {
+    return false;
+  }
+  flashClearErrors();
+  return true;
+}
+
+/* After an operation: done, and no error flag raised by it */
+static bool flashWait(uint32_t limitMs)
+{
+  if (!flashIdle(limitMs))
+  {
+    return false;
   }
   uint32_t errors = FLASH->NSSR & FLASH_ERRORS;
   FLASH->NSSR = errors | FLASH_NSSR_EOP; /* write 1 to clear */
@@ -389,11 +452,10 @@ static bool flashWrite16(uint32_t addr, const void *src)
     return false;
   }
   memcpy(words, src, sizeof(words));
-  if (!flashUnlock() || !flashWait(WAIT_WRITE_MS))
+  if (!flashPrepare())
   {
     return false;
   }
-  flashClearErrors();
   FLASH->NSCR = FLASH_NSCR_PG;
   for (uint32_t i = 0U; i < 4U; i++)
   {
@@ -413,11 +475,10 @@ static bool flashErasePage(uint32_t addr)
   bool bank2 = addr >= FLASH_BANK2_ADDR;
   uint32_t page = (addr - (bank2 ? FLASH_BANK2_ADDR : FLASH_BASE)) / FWU_FLASH_PAGE_SIZE;
 
-  if (!flashUnlock() || !flashWait(WAIT_WRITE_MS))
+  if (!flashPrepare())
   {
     return false;
   }
-  flashClearErrors();
   FLASH->NSCR = FLASH_NSCR_PER | (page << FLASH_NSCR_PNB_Pos)
       | (bank2 ? FLASH_NSCR_BKER : 0U);
   FLASH->NSCR |= FLASH_NSCR_STRT;
@@ -446,6 +507,14 @@ fwu_copy_result_t BootHw_copyToApp(uint32_t from, uint32_t length, uint32_t expe
   {
     return FWU_COPY_SOURCE_BAD;
   }
+  /* The code and the app slot are both in bank 1, so while the app slot is
+   * erased or written the CPU waits for the flash, and the time limits on
+   * those waits cannot run: an operation that never ends would hang the boot
+   * stage, with the battery draining. The watchdog ends that hang. It cannot
+   * be stopped again, so a boot stage that started it and then has nothing to
+   * start leaves through a reset (boot_main.c, FWU_REQUEST_NO_COPY). */
+  BootHw_startWatchdog();
+
   /* the source first, before anything in the app slot is erased: a source
    * that does not read back whole is no use, and the app slot keeps what it
    * has */
@@ -500,6 +569,43 @@ void BootHw_startWatchdog(void)
     }
   }
   IWDG->KR = IWDG_KEY_RELOAD;
+  watchdogStarted = true;
+}
+
+bool BootHw_watchdogStarted(void)
+{
+  return watchdogStarted;
+}
+
+/* The option bytes start the watchdog at reset (IWDG_SW = 0) and keep it
+ * counting in Stop (IWDG_STOP = 1) */
+static bool hardwareWatchdogInStop(void)
+{
+  uint32_t optr = FLASH->OPTR;
+
+  return (optr & FLASH_OPTR_IWDG_SW_Msk) == 0U && (optr & FLASH_OPTR_IWDG_STOP_Msk) != 0U;
+}
+
+void BootHw_restoreResetClock(void)
+{
+  /* MSIS on and the system clock, at 4 MHz, as at reset, with the AHB and APB
+   * prescalers at 1 and the voltage boost off. Each wait is bounded by a count,
+   * since the clock it is counted in is not known yet. */
+  RCC->CR |= RCC_CR_MSISON_Msk;
+  for (uint32_t i = 0U; i < 100000U && (RCC->CR & RCC_CR_MSISRDY_Msk) == 0U; i++)
+  {
+  }
+  RCC->CFGR1 &= ~RCC_CFGR1_SW_Msk;
+  for (uint32_t i = 0U; i < 100000U && (RCC->CFGR1 & RCC_CFGR1_SWS) != 0U; i++)
+  {
+  }
+  RCC->ICSCR1 = (RCC->ICSCR1 & ~(0xFUL << RCC_ICSCR1_MSISRANGE_Pos))
+      | (4UL << RCC_ICSCR1_MSISRANGE_Pos) | RCC_ICSCR1_MSIRGSEL_Msk;
+  RCC->CFGR2 &= ~(RCC_CFGR2_HPRE_Msk | RCC_CFGR2_PPRE1_Msk | RCC_CFGR2_PPRE2_Msk);
+  RCC->CFGR3 &= ~RCC_CFGR3_PPRE3_Msk;
+  RCC->AHB3ENR |= RCC_AHB3ENR_PWREN;
+  (void) RCC->AHB3ENR;
+  PWR->VOSR &= ~PWR_VOSR_BOOSTEN_Msk;
 }
 
 void BootHw_waitForPowerThenReset(void)
@@ -517,6 +623,18 @@ void BootHw_waitForPowerThenReset(void)
   NVIC_EnableIRQ(EXTI1_IRQn);
   NVIC_EnableIRQ(EXTI6_IRQn);
   NVIC_EnableIRQ(EXTI9_IRQn);
+
+  /* A watchdog the option bytes keep counting in Stop would reset the chip
+   * out of the wait, and the boot stage would run again and again: on such a
+   * unit the wait is a loop that feeds it instead, at a higher current. */
+  if (hardwareWatchdogInStop())
+  {
+    while (!BootHw_isDocked() && !BootHw_isUsbPowered() && !BootHw_isButtonPressed())
+    {
+      BootHw_delayMs(10U);
+    }
+    NVIC_SystemReset();
+  }
 
   /* interrupts stay masked: a pending one still ends WFI, and nothing runs */
   if (!BootHw_isDocked() && !BootHw_isUsbPowered() && !BootHw_isButtonPressed())

@@ -8,7 +8,7 @@ ST's system bootloader, or a low-power wait for USB power.
 | File | What it does |
 |---|---|
 | `boot_main.c` | Vector table, start-up and its reset-state guard, the flash-error NMI and fault handlers, the jump |
-| `boot_hw.c`, `boot_hw.h` | Pins, tick, CRC peripheral, flash (flagged reads, bounded waits), the copy into the app slot, watchdog, the low-power wait, at register level |
+| `boot_hw.c`, `boot_hw.h` | Pins, tick, CRC peripheral, flash (flagged reads, bounded waits), the copy into the app slot (under the watchdog), the reset clock put back after a non-reset entry, the low-power wait, at register level |
 | `bootstage.ld` | Linker script: 32 KB of flash at `0x08000000`, 32 KB of SRAM1, a `.noinit` word |
 | `boot_stage_hashes.txt` | The boot stage's bytes pinned per `BOOT_STAGE_VERSION`; CI fails a build that differs |
 
@@ -48,5 +48,6 @@ erase the status pages (`0x083F4000`-`0x083F7FFF`) as well.
 
 ## Status
 
-Built, not yet run on hardware. Round 1 of the second review's fixes are in
-(22 December 2026).
+Built, not yet run on hardware. Rounds 1 and 2 of the second review's fixes are
+in (22 December 2026). What only a unit can show is listed as bench checks in
+log-and-stream-common `docs/SHIMMER3R_FIRMWARE_UPDATE.md` section 9.

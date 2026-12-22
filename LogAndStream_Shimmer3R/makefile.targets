@@ -56,8 +56,10 @@ ifeq ($(FWU_PYTHON),)
 	@echo "makefile.targets: the ones from an earlier build are deleted, so no launch flashes old code"
 	-rm -f $(FWU_NAME)_update.hex $(FWU_NAME)_combined.hex
 else
+	@# the images of an earlier build go first, so a failing check leaves none
+	-rm -f $(FWU_NAME)_update.hex $(FWU_NAME)_combined.hex
 	$(FWU_PYTHON) ../../scripts/fwu_make_images.py --app $(FWU_NAME).hex --boot $(FWU_BOOT_HEX) \
-		--out-dir . --name $(FWU_NAME)
+		--app-elf $(FWU_NAME).elf --boot-elf $(FWU_BOOT_ELF) --out-dir . --name $(FWU_NAME)
 endif
 
 fwu-clean:

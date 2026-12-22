@@ -101,15 +101,23 @@ git submodule update --init --recursive
 3. Choose the desired build configuration (**Debug** or **Release**).
 4. Click **Build** (hammer icon) or press `Ctrl+B`.
 
-The compiled `.hex` file is written to `LogAndStream_Shimmer3R/Debug/` or `LogAndStream_Shimmer3R/Release/`.
+The build writes to `LogAndStream_Shimmer3R/Debug/` or `LogAndStream_Shimmer3R/Release/`. On the DEV-699
+branches it also builds the boot stage and writes `LogAndStream_Shimmer3R_combined.hex` (boot stage and
+firmware: what a unit is flashed with) and `LogAndStream_Shimmer3R_update.hex` (the firmware alone, for the
+update commands only); the plain `LogAndStream_Shimmer3R.hex` is not stamped, and the boot stage will not
+start it.
 
 ### Flash the device
 
 Use STM32CubeIDE's built-in debug/flash runner, the **STM32CubeProgrammer**, or any ST-LINK-compatible tool:
 
 ```bash
-STM32_Programmer_CLI -c port=SWD -w LogAndStream_Shimmer3R/Debug/LogAndStream_Shimmer3R.hex -rst
+STM32_Programmer_CLI -c port=SWD -w LogAndStream_Shimmer3R/Debug/LogAndStream_Shimmer3R_combined.hex -rst
 ```
+
+Flash the combined image by SWD, ST's DFU or the dock, never `_update.hex`: those routes may erase the chip,
+and the update image has nothing at `0x08000000`. See log-and-stream-common
+`docs/SHIMMER3_BUILD_AND_PROGRAMMING.md` and `docs/SHIMMER3R_FIRMWARE_UPDATE.md`.
 
 ---
 

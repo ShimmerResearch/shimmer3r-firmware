@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "Comms/shimmer_sd_file_transfer.h"
 #include "FwUpdate/shimmer_fwu_flashread.h"
 #include "FwUpdate/shimmer_fwu_handoff.h"
 #include "FwUpdate/shimmer_fwu_layout.h"
@@ -20,10 +21,12 @@
 #include "stm32u5xx_hal.h"
 #include "stm32u5xx_it.h"
 
-#define FLASH_BANK2_ADDR 0x08200000UL
-#define VECTOR_WORDS     148U /* g_pfnVectors in startup_stm32u5a5vjtxq.s */
-#define VECTOR_HARDFAULT 3U
-#define VECTOR_BUSFAULT  5U
+#define FLASH_BANK2_ADDR   0x08200000UL
+#define VECTOR_WORDS       148U /* g_pfnVectors in startup_stm32u5a5vjtxq.s */
+#define VECTOR_HARDFAULT   3U
+#define VECTOR_BUSFAULT    5U
+/* the USB drive counts as in use for this long after its last read or write */
+#define HOST_CARD_QUIET_MS 10000U
 
 _Static_assert(FWU_HANDOFF_ADDR == TAMP_BASE + offsetof(TAMP_TypeDef, BKP24R),
     "hand-off block must start at TAMP_BKP24R");
@@ -41,6 +44,11 @@ static bool icacheStale;
  * a restart would not help, so the firmware does not restart again for it */
 static bool compactionOutstanding;
 static uint32_t ramVectors[VECTOR_WORDS] __attribute__((aligned(1024)));
+static volatile uint32_t lastHostCardAccessMs;
+static volatile bool hostCardAccessed;
+/* a planned reset asked for while ShimFwu_resetMustWait(): 0 none, 1 dropped
+ * if sensing has started by the time it may run, 2 run whatever */
+static volatile uint8_t deferredReset;
 
 /* ---- flash, for the shared session --------------------------------------- */
 
@@ -79,9 +87,25 @@ static bool flashRead(uint32_t addr, void *dst, uint32_t len)
   flashReadError = false;
   flashReading = true;
   ShimFwu_copyFlash((uint8_t *) dst, addr, len); /* loads that can be stepped over */
+  /* the NMI of the last load's error may come a few cycles late: the read
+   * stays flagged a little longer, and a double error not reported yet is
+   * read from ECCD itself */
   __DSB();
   __ISB();
+  for (volatile uint32_t i = 0U; i < 8U; i++)
+  {
+  }
+  if ((FLASH->ECCR & FLASH_ECCR_ECCD) != 0U)
+  {
+    clearFlashEcc();
+    flashReadError = true;
+  }
   flashReading = false;
+  if (flashReadError)
+  {
+    /* a line filled with what the failed read returned is not kept */
+    icacheStale = true;
+  }
   return !flashReadError;
 }
 
@@ -138,6 +162,20 @@ bool FwUpdate_handleFlashEccNmi(void)
   {
     clearFlashEcc();
     flashReadError = true;
+    icacheStale = true;
+    return true;
+  }
+  /* The NMI of a flagged read's last load may come after the read is over.
+   * Bank 2 holds no code: only the holding areas, the update records and
+   * infomem, all read with flagged reads whose readers check what they read
+   * (the record CRC, the image CRC, infomem's own checks). An error there is
+   * cleared and the firmware goes on; a reset would meet it at every start. */
+  uint32_t eccr = FLASH->ECCR;
+  if ((eccr & FLASH_ECCR_ECCD) != 0U && (eccr & FLASH_ECCR_BK_ECC) != 0U
+      && (eccr & FLASH_ECCR_SYSF_ECC) == 0U)
+  {
+    clearFlashEcc();
+    icacheStale = true;
     return true;
   }
   return false;
@@ -240,17 +278,22 @@ static void keepRecord(uint32_t pendingRecord)
   ShimFwu_handoffSeal(h);
 }
 
-/* After a record would not write, with no session open and nothing sensing:
- * restart, so the boot stage compacts the records without a power cycle,
- * which may clear the hand-off block. Not if a compaction asked for before
- * this start was not done: the boot stage could not, and restarting again
- * would only loop. */
-static void restartForRecords(void)
+/* The boot stage did not serve a compaction asked for before this start: it
+ * could not, and restarting for it again would only loop */
+static bool compactionFailed(void)
 {
-  if (!compactionOutstanding)
+  return compactionOutstanding;
+}
+
+/* The USB drive was read or written in the last HOST_CARD_QUIET_MS, or a
+ * Bluetooth file transfer is running */
+static bool hostUsingCard(void)
+{
+  if (ShimSdFileTransfer_isActive())
   {
-    FwUpdate_plannedReset();
+    return true;
   }
+  return hostCardAccessed && (HAL_GetTick() - lastHostCardAccessMs) < HOST_CARD_QUIET_MS;
 }
 
 /* the boot stage compacts the records at the next reset */
@@ -271,7 +314,8 @@ static const fwu_session_platform_t platform = {
   FwUpdate_plannedReset, /* the reset after End */
   requestCompaction,
   keepRecord,
-  restartForRecords,
+  hostUsingCard,
+  compactionFailed,
 };
 
 /* ---- public ------------------------------------------------------------------ */
@@ -368,6 +412,32 @@ void platform_resetPlanned(void)
   FwUpdate_plannedReset();
 }
 
+void platform_resetPlannedWhenAllowed(bool dropIfSensing)
+{
+  if (!ShimFwu_resetMustWait() && !hostUsingCard())
+  {
+    if (!(dropIfSensing && shimmerStatus.sensing))
+    {
+      FwUpdate_plannedReset();
+    }
+    return;
+  }
+  /* an update session is open, a trial is not yet healthy, or a host is using
+   * the card: the reset waits, and FwUpdate_onMainLoopPass() runs it once it
+   * may. A reset that must not cut a recording keeps that condition. */
+  if (deferredReset != 2U)
+  {
+    deferredReset = dropIfSensing ? 1U : 2U;
+  }
+  printf("Planned reset deferred: firmware update, trial or card in use\r\n");
+}
+
+void FwUpdate_noteHostCardAccess(void)
+{
+  lastHostCardAccessMs = HAL_GetTick();
+  hostCardAccessed = true;
+}
+
 void FwUpdate_onMainLoopPass(void)
 {
   static bool started = false;
@@ -380,6 +450,22 @@ void FwUpdate_onMainLoopPass(void)
   {
     lastTickS = now;
     ShimFwu_sessionTick1s();
+  }
+
+  /* a planned reset that had to wait (platform_resetPlannedWhenAllowed) */
+  if (deferredReset != 0U && !ShimFwu_resetMustWait() && !hostUsingCard())
+  {
+    uint8_t how = deferredReset;
+
+    deferredReset = 0U;
+    if (how == 1U && shimmerStatus.sensing)
+    {
+      printf("Deferred reset dropped: sensing\r\n");
+    }
+    else
+    {
+      FwUpdate_plannedReset();
+    }
   }
 
   if (healthy)

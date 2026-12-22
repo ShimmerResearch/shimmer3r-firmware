@@ -25,6 +25,7 @@
 #include "bsp_driver_sd.h"
 #include "dcache.h"
 #include "hal_Board.h"
+#include "hal_FwUpdate.h"
 #include "sdmmc.h"
 /* USER CODE END Includes */
 
@@ -164,6 +165,9 @@ UINT USBD_STORAGE_Read(VOID *storage_instance,
   uint32_t timeout_ms = 2000;
   uint32_t total_length = number_blocks * 512; //SD_BLOCKSIZE is 512
 
+  /* DEV-699: the firmware's own restarts wait while a host uses the drive */
+  FwUpdate_noteHostCardAccess();
+
   if (hsd1.Instance == NULL)
   {
     *media_status = USBD_STORAGE_SENSE_NO_MEDIUM;
@@ -235,6 +239,9 @@ UINT USBD_STORAGE_Write(VOID *storage_instance,
   UINT status = UX_SUCCESS;
   uint32_t timeout_ms = 2000; //Set an appropriate timeout value
   uint32_t total_length = number_blocks * 512;
+
+  /* DEV-699: the firmware's own restarts wait while a host uses the drive */
+  FwUpdate_noteHostCardAccess();
 
   if (hsd1.Instance == NULL)
   {
