@@ -130,12 +130,23 @@ VOID USBD_CDC_ACM_ParameterChange(VOID *cdc_acm_instance)
 }
 
 /* USER CODE BEGIN 1 */
+/* How long a send waits for the host to take it. A host that stays configured
+ * but stops reading would otherwise hold the main loop here until the 10 s
+ * watchdog reset the unit (DEV-699): the send is left to the main loop's
+ * polling of cdc_acm_write_task(), and this reply is reported busy. */
+#define CDC_TX_WAIT_MS 2000U
+
 usbx_cdc_acm_result_t USBX_CDC_ACM_Transmit(uint8_t *buffer, uint16_t size)
 {
   if (!cdc_acm || _ux_system_slave->ux_system_slave_device.ux_slave_device_state != UX_DEVICE_CONFIGURED)
   {
     usbx_cdc_tx_rx.tx_result = usbx_error;
     return usbx_error;
+  }
+  if (usbx_cdc_tx_rx.tx_active)
+  {
+    /* an earlier send the host has not taken yet: this reply is dropped */
+    return usbx_busy;
   }
 
   if (buffer == NULL || size == 0)
@@ -152,9 +163,14 @@ usbx_cdc_acm_result_t USBX_CDC_ACM_Transmit(uint8_t *buffer, uint16_t size)
   usbx_cdc_tx_rx.tx_pending = 0;
   usbx_cdc_tx_rx.tx_result = usbx_success;
   //Immediately call the middleware engine to progress if possible
+  uint32_t startMs = HAL_GetTick();
   while (usbx_cdc_tx_rx.tx_active)
   {
     cdc_acm_write_task();
+    if (usbx_cdc_tx_rx.tx_active && (HAL_GetTick() - startMs) >= CDC_TX_WAIT_MS)
+    {
+      return usbx_busy;
+    }
   }
   return usbx_cdc_tx_rx.tx_result;
 }
