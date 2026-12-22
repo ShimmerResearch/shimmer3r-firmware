@@ -139,6 +139,18 @@ static bool readEnd(void)
 {
   __DSB();
   __ISB();
+  /* an error the NMI has not reached yet: noted here, and a little time for
+   * a pending NMI to be taken while the read is still flagged */
+  if ((FLASH->ECCR & FLASH_ECCR_ECCD) != 0U)
+  {
+    BootHw_clearFlashEcc();
+    BootHw_flashReadError = true;
+  }
+  for (volatile uint32_t i = 0U; i < 16U; i++)
+  {
+  }
+  __DSB();
+  __ISB();
   BootHw_flashReading = false;
   return !BootHw_flashReadError;
 }

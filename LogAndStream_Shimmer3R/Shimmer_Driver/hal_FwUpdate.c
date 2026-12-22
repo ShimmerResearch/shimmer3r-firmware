@@ -15,11 +15,13 @@
 #include "FwUpdate/shimmer_fwu_handoff.h"
 #include "FwUpdate/shimmer_fwu_layout.h"
 #include "FwUpdate/shimmer_fwu_session.h"
+#include "app_usbx_device.h"
 #include "iwdg.h"
 #include "log_and_stream_externs.h"
 #include "log_and_stream_includes.h"
 #include "stm32u5xx_hal.h"
 #include "stm32u5xx_it.h"
+#include "ux_device_msc.h"
 
 #define FLASH_BANK2_ADDR 0x08200000UL
 #define VECTOR_WORDS     148U /* g_pfnVectors in startup_stm32u5a5vjtxq.s */
@@ -35,6 +37,8 @@ _Static_assert(FWU_HANDOFF_ADDR + sizeof(fwu_handoff_t)
 
 static volatile bool flashReadError;
 static volatile bool flashReading; /* set around the update's own reads */
+static volatile uint32_t flashReadEndTick; /* HAL_GetTick() when the last one ended */
+static volatile bool flashReadDone;        /* at least one has ended */
 static bool icacheStale;
 /* the boot stage did not serve a compaction request made before this start:
  * a restart would not help, so the firmware does not restart again for it */
@@ -96,6 +100,20 @@ static bool flashRead(uint32_t addr, void *dst, uint32_t len)
   ShimFwu_copyFlash((uint8_t *) dst, addr, len); /* loads that can be stepped over */
   __DSB();
   __ISB();
+  /* an error the NMI has not reached yet: noted here, and a little time for
+   * a pending NMI to be taken while the read is still flagged */
+  if ((FLASH->ECCR & FLASH_ECCR_ECCD) != 0U)
+  {
+    clearFlashEcc();
+    flashReadError = true;
+  }
+  for (volatile uint32_t i = 0U; i < 16U; i++)
+  {
+  }
+  __DSB();
+  __ISB();
+  flashReadEndTick = HAL_GetTick();
+  flashReadDone = true;
   flashReading = false;
   return !flashReadError;
 }
@@ -161,6 +179,14 @@ bool FwUpdate_handleFlashEccNmi(void)
   {
     clearFlashEcc();
     flashReadError = true;
+    return true;
+  }
+  /* the second NMI the U5 may raise for an error a flagged read has just
+   * dealt with: ECCD already clear, within a couple of ms of that read, and
+   * not the clock security system's */
+  if (flashReadDone && (FLASH->ECCR & FLASH_ECCR_ECCD) == 0U
+      && (RCC->CIFR & RCC_CIFR_CSSF) == 0U && HAL_GetTick() - flashReadEndTick <= 2U)
+  {
     return true;
   }
   return false;
@@ -251,13 +277,20 @@ static void keepRecord(uint32_t pendingRecord)
   ShimFwu_handoffSeal(h);
 }
 
-/* After a record would not write, with no session open and nothing sensing:
- * restart, so the boot stage compacts the records without a power cycle,
+/* After a record would not write, with no session open, nothing sensing and
+ * the USB drive idle: restart, so the boot stage compacts the records without
+ * a power cycle,
  * which may clear the hand-off block. Not if a compaction asked for before
  * this start was not done: the boot stage could not, and restarting again
  * would only loop. */
 static void restartForRecords(void)
 {
+  /* nor while the host is using the USB drive: a restart would cut its write.
+   * Wait until it has been idle for 10 s */
+  if (USBX_IsInitialised() && UsbMsc_msSinceLastAccess() < 10000U)
+  {
+    return;
+  }
   if (!compactionOutstanding)
   {
     NVIC_SystemReset();

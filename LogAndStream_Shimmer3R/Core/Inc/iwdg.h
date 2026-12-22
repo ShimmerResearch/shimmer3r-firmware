@@ -47,6 +47,7 @@ extern "C"
   void Watchdog_start(void);
   void Watchdog_onLedBlinkTick(void);
   void Watchdog_longOperationBegin(void);
+  void Watchdog_longOperationBeginFor(uint32_t maxS);
   void Watchdog_longOperationEnd(void);
   void Watchdog_delayMs(uint32_t delayMs);
   void Watchdog_captureResetCause(void);

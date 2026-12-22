@@ -397,11 +397,12 @@ void BT_rebootAfterModuleRestart(void)
     return;
   }
   /* DEV-699: nor in the middle of a firmware update session, whose flash
-   * writes a reset would cut */
+   * writes a reset would cut: the reboot waits for the session to end */
   if (ShimFwu_sessionActive())
   {
-    printf("BT module restart: firmware update in progress, so not "
-           "rebooting\r\n");
+    printf("BT module restart: firmware update in progress, rebooting once "
+           "it ends\r\n");
+    ShimFwu_sessionRebootWhenIdle();
     return;
   }
   printf("BT module restart: rebooting the MCU to re-provision it\r\n");

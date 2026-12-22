@@ -172,6 +172,8 @@ def check_boot_hash(boot, hashes_path):
         line = line.split("#", 1)[0].strip()
         if line:
             v, h = line.split()
+            if int(v) in pinned:
+                raise ImageError(f"{hashes_path}: boot stage version {v} is listed twice")
             pinned[int(v)] = h.lower()
     if version not in pinned:
         raise ImageError(f"boot stage version {version} has no hash in {hashes_path}: "

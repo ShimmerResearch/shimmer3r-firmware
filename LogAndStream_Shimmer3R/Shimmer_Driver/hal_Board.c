@@ -505,8 +505,9 @@ void Board_sd2Mcu(void)
    * seconds with a card that never finishes it, longer than the watchdog's
    * 10 s, and during start-up close to the boot stage's 65 s. Bracketed, so
    * such a card costs a stall, as it did before the watchdog, not a reset
-   * or a counted start. */
-  Watchdog_longOperationBegin();
+   * or a counted start; but for 90 s at most (about twice the HAL's worst
+   * case), so a set-up that never returns is still reset. */
+  Watchdog_longOperationBeginFor(90U);
 
   /* Initialize SD card peripheral */
   MX_SDMMC1_SD_Init();

@@ -49,6 +49,9 @@
 #define WATCHDOG_DELAY_STEP_MS        100U /* longest wait between feeds */
 
 static volatile uint8_t watchdogLongOpDepth = 0U;
+/* when the outermost long operation stops being fed (watchdogSeconds), 0 for
+ * no limit */
+static volatile uint32_t watchdogLongOpDeadlineS = 0U;
 static volatile uint32_t watchdogSeconds = 0U;
 static uint32_t watchdogResetCause = 0U;
 
@@ -132,7 +135,12 @@ void Watchdog_onLedBlinkTick(void)
 
   if (watchdogLongOpDepth != 0U)
   {
-    petWatchdog();
+    /* fed until the limit, if the operation has one: a step that never
+     * returns is then still caught */
+    if (watchdogLongOpDeadlineS == 0U || watchdogSeconds < watchdogLongOpDeadlineS)
+    {
+      petWatchdog();
+    }
     return;
   }
 
@@ -149,6 +157,23 @@ void Watchdog_onLedBlinkTick(void)
  * context only. They nest. */
 void Watchdog_longOperationBegin(void)
 {
+  if (watchdogLongOpDepth == 0U)
+  {
+    watchdogLongOpDeadlineS = 0U;
+  }
+  watchdogLongOpDepth++;
+  petWatchdog();
+}
+
+/* The same, for a step with a known worst case: fed for at most maxS seconds,
+ * so one that never returns still resets the chip. Inside another long
+ * operation it takes that one's limit. */
+void Watchdog_longOperationBeginFor(uint32_t maxS)
+{
+  if (watchdogLongOpDepth == 0U)
+  {
+    watchdogLongOpDeadlineS = watchdogSeconds + maxS;
+  }
   watchdogLongOpDepth++;
   petWatchdog();
 }
@@ -158,6 +183,10 @@ void Watchdog_longOperationEnd(void)
   if (watchdogLongOpDepth != 0U)
   {
     watchdogLongOpDepth--;
+  }
+  if (watchdogLongOpDepth == 0U)
+  {
+    watchdogLongOpDeadlineS = 0U;
   }
   petWatchdog();
 }

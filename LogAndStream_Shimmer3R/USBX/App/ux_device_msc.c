@@ -46,6 +46,8 @@
 
 /* Private variables ---------------------------------------------------------*/
 /* USER CODE BEGIN PV */
+/* DEV-699: when the host last read or wrote the drive (HAL_GetTick) */
+static volatile uint32_t mscLastAccessTick = 0U;
 volatile uint8_t SD_READ_FLAG = 0;
 volatile uint8_t SD_WRITE_FLAG = 0;
 extern DCACHE_HandleTypeDef hdcache1;
@@ -107,6 +109,10 @@ static UINT USBD_STORAGE_WaitCardReady(uint32_t timeout_ms)
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+uint32_t UsbMsc_msSinceLastAccess(void)
+{
+  return HAL_GetTick() - mscLastAccessTick;
+}
 
 /* USER CODE END 0 */
 
@@ -161,6 +167,7 @@ UINT USBD_STORAGE_Read(VOID *storage_instance,
 {
   UINT status = UX_SUCCESS;
   /* USER CODE BEGIN USBD_STORAGE_Read */
+  mscLastAccessTick = HAL_GetTick();
   uint32_t timeout_ms = 2000;
   uint32_t total_length = number_blocks * 512; //SD_BLOCKSIZE is 512
 
@@ -232,6 +239,7 @@ UINT USBD_STORAGE_Write(VOID *storage_instance,
     ULONG *media_status)
 {
   /* USER CODE BEGIN USBD_STORAGE_Write */
+  mscLastAccessTick = HAL_GetTick();
   UINT status = UX_SUCCESS;
   uint32_t timeout_ms = 2000; //Set an appropriate timeout value
   uint32_t total_length = number_blocks * 512;

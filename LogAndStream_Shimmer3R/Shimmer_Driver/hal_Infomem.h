@@ -143,6 +143,9 @@ yes      IROM1    0x8008000   0xf8000
 void InfoMem_update(uint8_t *configBytePtr, uint8_t *calibDumpPtr);
 
 uint8_t InfoMem_read(uint16_t addr, uint8_t *buf, uint16_t size);
+/* DEV-699: was any infomem read since the last call torn (it then read as
+ * 0xFF)? Clears the flag. */
+bool InfoMem_readFailed(void);
 
 uint8_t InfoMem_readCalib(uint8_t *buf, uint16_t addr, uint16_t size);
 

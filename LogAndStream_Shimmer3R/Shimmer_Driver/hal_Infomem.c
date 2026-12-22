@@ -178,16 +178,31 @@ void InfoMem_update(uint8_t *configBytePtr, uint8_t *calibDumpPtr)
 
 /* DEV-699: infomem is erased and rewritten on every settings save, so a power
  * cut there can leave words that fail the flash error check. Read through the
- * update's flagged read, an error there reads as blank (all 0xFF), so the
- * configuration falls back to its defaults as for a blank page, and the next
- * save rewrites it, instead of a fault at every start.
+ * update's flagged read, an error there reads as blank (all 0xFF) and is
+ * reported (InfoMem_readFailed), so the configuration falls back to its
+ * defaults and the next save rewrites the page, instead of a fault at every
+ * start.
  * (reading 512 bytes takes 0x4ed clk cpu cycles) */
+#if defined(SHIMMER3R)
+static bool infomemReadFailed;
+
+/* Was any infomem read since the last call torn? Clears the flag. */
+bool InfoMem_readFailed(void)
+{
+  bool failed = infomemReadFailed;
+
+  infomemReadFailed = false;
+  return failed;
+}
+#endif
+
 static void readInfomem(uint8_t *buf, uint32_t addr, uint16_t size)
 {
 #if defined(SHIMMER3R)
   if (!FwUpdate_readFlash(addr, buf, size))
   {
     memset(buf, 0xFF, size);
+    infomemReadFailed = true;
   }
 #else
   memcpy(buf, (uint8_t *) addr, size);

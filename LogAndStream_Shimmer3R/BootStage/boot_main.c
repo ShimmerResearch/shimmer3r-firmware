@@ -126,6 +126,13 @@ void NMI_Handler(void)
     BootHw_flashReadError = true;
     return;
   }
+  /* outside a flagged read with ECCD clear: the second NMI for an error a
+   * read has already dealt with (the boot stage has no other NMI source),
+   * not an error in its own code */
+  if ((FLASH->ECCR & FLASH_ECCR_ECCD) == 0U)
+  {
+    return;
+  }
   NVIC_SystemReset();
 }
 
@@ -290,6 +297,12 @@ static void boot_main(void)
     h->compactRequest = 0U;
     h->pendingRecord = 0U;
   }
+  /* the trial the boot stage started last reached the healthy point if the
+   * firmware has cleared the count since (a block reset above reads as no) */
+  else if (h->failedStarts == 0U && (h->stBootloaderEntered & FWU_PENDING_TAG_MASK) == FWU_STARTED_TRIAL)
+  {
+    run.healthyTrialSlot = (fwu_slot_t) (h->stBootloaderEntered & 0xFFU);
+  }
   /* a new image found at this start came through ST's bootloader if the boot
    * stage entered it before this reset, otherwise through the dock (which
    * forces ST's bootloader with BOOT0 and NRST, so the boot stage never runs
@@ -347,6 +360,10 @@ static void boot_main(void)
     {
       h->failedStarts = 0U;
     }
+    /* and the next start learns whether a trial start reached the healthy
+     * point */
+    h->stBootloaderEntered
+        = (d.action == FWU_BOOT_START_TRIAL) ? (FWU_STARTED_TRIAL | d.slot) : 0U;
     startSlot(d.slot);
   }
 }
