@@ -427,12 +427,18 @@ static uint32_t Lse_bringUp(void)
   gLseBootNote = "backup-domain reset forced (latched LSE state cleared; RTC "
                  "time lost) and MEDIUMHIGH start retried";
   /* DEV-699: the boot stage's hand-off block lives in the backup registers;
-   * kept across this reset, so its start count still counts */
+   * kept across this reset, so its start count still counts. So is the
+   * Bluetooth reboot count (BKP18, DEV-1824): on a unit whose crystal never
+   * starts this reset runs at every boot, and the count would never reach
+   * its limit. */
   uint32_t handoffSaved[FWU_HANDOFF_WORDS];
+  uint32_t btRebootsSaved;
   FwUpdate_saveHandoff(handoffSaved);
+  btRebootsSaved = TAMP->BKP18R;
   __HAL_RCC_BACKUPRESET_FORCE();
   __HAL_RCC_BACKUPRESET_RELEASE();
   FwUpdate_restoreHandoff(handoffSaved);
+  TAMP->BKP18R = btRebootsSaved; /* write access turned on by the line above */
   level = Lse_startAtMediumHigh();
   if (level != 0xFFFFFFFFU)
   {

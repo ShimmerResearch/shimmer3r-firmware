@@ -14,7 +14,6 @@
 #include <CYW20820/hal_CYW20820.h>
 #include <stdlib.h>
 
-#include "FwUpdate/shimmer_fwu_session.h"
 #include "main.h"
 #include "rtc.h"
 #include "usart.h"
@@ -399,9 +398,6 @@ static bool BT_countAdvStartReboot(void);
 /* Set by the interrupt when it sees a sign, cleared once the alarm is armed. */
 static volatile uint8_t btModuleRestartSeen = 0;
 static const char *volatile btModuleRestartHow = "";
-/* A sign came while the advertising list was running or owed, and the list has
- * not got through since. */
-static volatile uint8_t btModuleRestartInAdvStart = 0;
 /* The epoch the pending reboot alarm was armed under. */
 static volatile uint32_t btModuleRestartEpoch = 0;
 
@@ -438,7 +434,6 @@ void BT_handleUnexpectedModuleBoot(const char *how)
     BT_endAdvStart();
     btAdvState = BT_ADV_STATE_OFF;
     BT_retryOrFailAdvStart();
-    btModuleRestartInAdvStart = 1;
   }
   BT_holdAdvStart(BT_ADV_MODULE_RESTART_DELAY_TICKS);
   btModuleRestartHow = how;
@@ -469,7 +464,6 @@ static void btBumpModuleEpoch(void)
   btAdvStartIsRerun = 0;
   btAdvStartSucceeded = 0;
   btAdvStartFailed = 0;
-  btModuleRestartInAdvStart = 0;
   btAdvStartSteps = NULL;
   btAdvState = BT_ADV_STATE_OFF;
   btAdvNonConnectable = 0;
@@ -521,23 +515,20 @@ void BT_rebootAfterModuleRestart(void)
            "unusable until the sensor restarts\r\n");
     return;
   }
-  /* DEV-699: nor in the middle of a firmware update session, whose flash
-   * writes a reset would cut */
-  if (ShimFwu_sessionActive())
-  {
-    printf("BT module restart: firmware update in progress, so not "
-           "rebooting\r\n");
-    return;
-  }
-  /* A module that restarts whenever its radio starts would otherwise have the
-   * MCU reboot for ever */
-  if (btModuleRestartInAdvStart && !BT_countAdvStartReboot())
+  /* A module that restarts at every start would otherwise have the MCU reboot
+   * for ever: every reboot for a module restart is counted, whenever the
+   * restart came (before advertising was due as well as during its start),
+   * and the count is cleared only once advertising has started. The boot
+   * stage does not count these planned resets, so this is the only limit. */
+  if (!BT_countAdvStartReboot())
   {
     return;
   }
   printf("BT module restart: rebooting the MCU to re-provision it\r\n");
-  /* a planned reset: the boot stage does not count it as a failed start */
-  platform_resetPlanned();
+  /* a planned reset: the boot stage does not count it as a failed start. It
+   * waits while a firmware update session is open or a trial is not yet
+   * healthy (DEV-699), and is dropped if sensing has started by then. */
+  platform_resetPlannedWhenAllowed(true);
 }
 
 /* The boot banner carries the application version as "E=" + 8 hex digits
@@ -1714,7 +1705,6 @@ void btInitCommands(void)
         /* If an earlier list has failed, its reboot is still to come and has
          * to be counted */
         btAdvStartSucceeded = !btAdvStartFailed;
-        btModuleRestartInAdvStart = 0;
       }
     }
     else
@@ -1862,20 +1852,14 @@ static bool BT_countAdvStartReboot(void)
 static void BT_rebootAfterFailedAdvStart(void)
 {
   btAdvStartFailed = 0;
-  /* DEV-699: not in the middle of a firmware update session, whose flash
-   * writes a reset would cut. The list is run again when it next fails. */
-  if (ShimFwu_sessionActive())
-  {
-    printf("Start advertising: no reply, firmware update in progress, so not "
-           "rebooting\r\n");
-    return;
-  }
   if (BT_countAdvStartReboot())
   {
     printf("Start advertising: no reply, rebooting the MCU to set the module "
            "up again\r\n");
-    /* a planned reset: the boot stage does not count it as a failed start */
-    platform_resetPlanned();
+    /* a planned reset: the boot stage does not count it as a failed start. It
+     * waits while a firmware update session is open or a trial is not yet
+     * healthy, and then runs (DEV-699). */
+    platform_resetPlannedWhenAllowed(false);
   }
 }
 
