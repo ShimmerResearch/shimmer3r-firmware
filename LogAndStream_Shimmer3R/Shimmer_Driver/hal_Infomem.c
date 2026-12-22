@@ -178,20 +178,23 @@ void InfoMem_update(uint8_t *configBytePtr, uint8_t *calibDumpPtr)
 
 /* DEV-699: infomem is erased and rewritten on every settings save, so a power
  * cut there can leave words that fail the flash error check. Read through the
- * update's flagged read, an error there reads as blank (all 0xFF), so the
- * configuration falls back to its defaults as for a blank page, and the next
- * save rewrites it, instead of a fault at every start.
+ * update's flagged read: an error there reads as blank (all 0xFF) and is
+ * reported (INFOMEM_READ_ERROR), so the configuration falls back to its
+ * defaults (ShimConfig_readRam()) and the next save rewrites it, instead of a
+ * fault at every start.
  * (reading 512 bytes takes 0x4ed clk cpu cycles) */
-static void readInfomem(uint8_t *buf, uint32_t addr, uint16_t size)
+static bool readInfomem(uint8_t *buf, uint32_t addr, uint16_t size)
 {
 #if defined(SHIMMER3R)
   if (!FwUpdate_readFlash(addr, buf, size))
   {
     memset(buf, 0xFF, size);
+    return false;
   }
 #else
   memcpy(buf, (uint8_t *) addr, size);
 #endif
+  return true;
 }
 
 uint8_t InfoMem_read(uint16_t addr, uint8_t *buf, uint16_t size)
@@ -200,9 +203,7 @@ uint8_t InfoMem_read(uint16_t addr, uint8_t *buf, uint16_t size)
   {
     return 1;
   }
-  readInfomem(buf, INFOMEM_CONFIG_OFFSET + addr, size);
-
-  return 0;
+  return readInfomem(buf, INFOMEM_CONFIG_OFFSET + addr, size) ? 0U : INFOMEM_READ_ERROR;
 }
 
 uint8_t InfoMem_readCalib(uint8_t *buf, uint16_t addr, uint16_t size)
@@ -211,7 +212,10 @@ uint8_t InfoMem_readCalib(uint8_t *buf, uint16_t addr, uint16_t size)
   {
     return 1;
   }
-  readInfomem(buf, INFOMEM_CALIB_OFFSET + addr, size);
+  if (!readInfomem(buf, INFOMEM_CALIB_OFFSET + addr, size))
+  {
+    return INFOMEM_READ_ERROR;
+  }
 
   return 0;
 }
