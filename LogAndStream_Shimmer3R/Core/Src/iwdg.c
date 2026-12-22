@@ -50,6 +50,12 @@
 #define WATCHDOG_DELAY_STEP_MS        100U /* longest wait between feeds */
 
 static volatile uint8_t watchdogLongOpDepth = 0U;
+/* A bracketed long operation is fed for at most this long, so one that hangs
+ * (a wait with no end of its own) still ends in a watchdog reset, minutes
+ * later rather than never. The longest legitimate one, the whole factory test,
+ * takes well under it. */
+#define WATCHDOG_LONG_OP_MAX_S 300U
+static volatile uint16_t watchdogLongOpSeconds = 0U;
 static volatile uint32_t watchdogSeconds = 0U;
 static uint32_t watchdogResetCause = 0U;
 
@@ -87,9 +93,10 @@ void MX_IWDG_Init(void)
 
 /* USER CODE BEGIN 1 */
 
-/* Starts the watchdog. Once started it runs until the next reset, including
- * into ST's system bootloader, whose main loop refreshes it (DEV-1316 found it
- * doing so over SWD). */
+/* Starts the watchdog. Once started it runs until the next reset. The firmware
+ * never enters ST's system bootloader directly: 0x09 asks the boot stage,
+ * which enters it after a reset and before any watchdog is started, so a
+ * watchdog started here never runs into ST's bootloader. */
 void Watchdog_start(void)
 {
 #if defined(DEBUG)
@@ -132,7 +139,14 @@ void Watchdog_onLedBlinkTick(void)
 
   if (watchdogLongOpDepth != 0U)
   {
-    petWatchdog();
+    if (second && watchdogLongOpSeconds < WATCHDOG_LONG_OP_MAX_S)
+    {
+      watchdogLongOpSeconds++;
+    }
+    if (watchdogLongOpSeconds < WATCHDOG_LONG_OP_MAX_S)
+    {
+      petWatchdog();
+    }
     return;
   }
 
@@ -149,6 +163,10 @@ void Watchdog_onLedBlinkTick(void)
  * context only. They nest. */
 void Watchdog_longOperationBegin(void)
 {
+  if (watchdogLongOpDepth == 0U)
+  {
+    watchdogLongOpSeconds = 0U;
+  }
   watchdogLongOpDepth++;
   petWatchdog();
 }

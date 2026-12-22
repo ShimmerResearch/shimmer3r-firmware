@@ -13,6 +13,7 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "FwUpdate/shimmer_fwu_flashread.h"
 #include "FwUpdate/shimmer_fwu_handoff.h"
 #include "FwUpdate/shimmer_fwu_image.h"
 #include "FwUpdate/shimmer_fwu_layout.h"
@@ -31,17 +32,30 @@
       | FLASH_NSSR_PGAERR | FLASH_NSSR_SIZERR | FLASH_NSSR_PGSERR)
 #define FLASH_BANK2_ADDR 0x08200000UL
 
+/* Every wait on the hardware is bounded, so a fault costs a failed operation,
+ * never a hang with the battery draining. Each limit is many times the
+ * datasheet's longest (DS13543: a page erase 3.4 ms, a quad-word write 118 us;
+ * the regulator and the watchdog's register updates take a few LSI or MSI
+ * cycles). */
+#define WAIT_ERASE_MS    100U
+#define WAIT_WRITE_MS    10U
+#define WAIT_VOS_MS      20U
+#define WAIT_IWDG_MS     100U
+#define IWDG_KEY_RELOAD  0xAAAAU
+
 _Static_assert(FWU_HANDOFF_ADDR == TAMP_BASE + offsetof(TAMP_TypeDef, BKP24R),
     "hand-off block must start at TAMP_BKP24R");
+_Static_assert(sizeof(fwu_handoff_t) == FWU_HANDOFF_WORDS * 4U, "hand-off block size");
 _Static_assert(FWU_HANDOFF_ADDR + sizeof(fwu_handoff_t)
         == TAMP_BASE + offsetof(TAMP_TypeDef, BKP31R) + 4U,
     "hand-off block must end at TAMP_BKP31R");
 
 volatile bool BootHw_flashReadError;
+volatile bool BootHw_flashReading;
 static bool crcPeripheralOk;
 static bool flashVoltageSet;
 
-/* ---- pins and tick -------------------------------------------------------- */
+/* ---- pins, tick and the watchdog feed -------------------------------------- */
 
 static void pinInput(uint32_t pin, uint32_t pull)
 {
@@ -55,13 +69,32 @@ static void pinReset(uint32_t pin)
   GPIOA->PUPDR &= ~(3UL << (pin * 2U));
 }
 
+/* Reloads the watchdog if it runs. The boot stage starts its own only just
+ * before the jump, but a unit whose option bytes start the hardware watchdog
+ * at reset (IWDG_SW = 0) has one running from the first instruction, with its
+ * reset timeout of about 0.5 s: the long steps (the CRC checks, the copy)
+ * feed it as they go. A reload of a watchdog that is not running does
+ * nothing. */
+void BootHw_feedWatchdog(void)
+{
+  IWDG->KR = IWDG_KEY_RELOAD;
+}
+
+/* true once a whole millisecond has passed since the last call (the SysTick
+ * wraps every 1 ms; reading CTRL clears the flag) */
+static bool tickElapsed(void)
+{
+  return (SysTick->CTRL & SysTick_CTRL_COUNTFLAG_Msk) != 0U;
+}
+
 void BootHw_delayMs(uint32_t ms)
 {
   while (ms-- != 0U)
   {
-    while ((SysTick->CTRL & SysTick_CTRL_COUNTFLAG_Msk) == 0U)
+    while (!tickElapsed())
     {
     }
+    BootHw_feedWatchdog();
   }
 }
 
@@ -78,6 +111,18 @@ bool BootHw_isUsbPowered(void)
 bool BootHw_isButtonPressed(void)
 {
   return (GPIOA->IDR & (1UL << PIN_USER_BTN)) != 0U;
+}
+
+bool BootHw_isDockedAtEntry(void)
+{
+  RCC->AHB2ENR1 |= RCC_AHB2ENR1_GPIOAEN;
+  (void) RCC->AHB2ENR1;
+  pinInput(PIN_DOCK_DETECT, 0U);
+  for (volatile uint32_t i = 0U; i < 200U; i++)
+  {
+    /* the input settles; the dock drives the line hard */
+  }
+  return BootHw_isDocked();
 }
 
 bool BootHw_buttonHeldMs(uint32_t ms)
@@ -109,18 +154,55 @@ static uint32_t crcFinish(void)
   return ~CRC->DR;
 }
 
+/* Around every flagged read: clear any error flag left from before, so a
+ * latched correction (ECCC) cannot hide the double error (ECCD) of this read;
+ * after it, wait for the loads and let a pending NMI be taken while the flag
+ * is still set */
+static void readBegin(void)
+{
+  BootHw_clearFlashEcc();
+  BootHw_flashReadError = false;
+  BootHw_flashReading = true;
+}
+
+static bool readEnd(void)
+{
+  __DSB();
+  __ISB();
+  BootHw_flashReading = false;
+  return !BootHw_flashReadError;
+}
+
+void BootHw_clearFlashEcc(void)
+{
+  FLASH->ECCR |= FLASH_ECCR_ECCD | FLASH_ECCR_ECCC; /* write 1 to clear */
+  (void) FLASH->ECCR;                               /* and wait for it */
+  __DSB();
+}
+
 static bool hwImageCrc(uint32_t addr, uint32_t length, uint32_t *crc)
 {
   const uint32_t field = addr + FWU_IMAGE_HEADER_OFFSET + 16U; /* offset of imageCrc32 */
 
-  BootHw_flashReadError = false;
+  readBegin();
   crcStart();
   for (uint32_t a = addr; a < addr + length; a += 4U)
   {
-    CRC->DR = (a == field) ? 0xFFFFFFFFUL : *(volatile const uint32_t *) a;
+    /* every word loaded, the CRC field included, so no load is conditional */
+    uint32_t w = ShimFwu_loadFlashWord(a);
+
+    if (a == field)
+    {
+      w = 0xFFFFFFFFUL;
+    }
+    CRC->DR = w;
+    if ((a & 0x3FFUL) == 0U)
+    {
+      BootHw_feedWatchdog();
+    }
   }
   *crc = crcFinish();
-  return !BootHw_flashReadError;
+  return readEnd();
 }
 
 static void crcSelfTest(void)
@@ -143,9 +225,27 @@ bool BootHw_imageCrc(uint32_t addr, uint32_t length, uint32_t *crc)
   {
     return hwImageCrc(addr, length, crc);
   }
-  BootHw_flashReadError = false;
-  *crc = ShimFwu_imageCrc((const uint8_t *) addr, length);
-  return !BootHw_flashReadError;
+  /* the software CRC over copies, so every flash load is one that can be
+   * stepped over (shimmer_fwu_flashread.h) */
+  const uint32_t field = FWU_IMAGE_HEADER_OFFSET + 16U; /* offset of imageCrc32 */
+  uint8_t buf[64];
+  uint32_t c = 0U;
+
+  readBegin();
+  for (uint32_t off = 0U; off < length; off += sizeof(buf))
+  {
+    uint32_t n = (length - off < sizeof(buf)) ? length - off : sizeof(buf);
+
+    ShimFwu_copyFlash(buf, addr + off, n);
+    if (field >= off && field < off + n)
+    {
+      memset(&buf[field - off], 0xFF, 4U); /* the field never straddles a chunk */
+    }
+    c = ShimFwu_crc32(c, buf, n);
+    BootHw_feedWatchdog();
+  }
+  *crc = c;
+  return readEnd();
 }
 
 /* ---- init ----------------------------------------------------------------- */
@@ -185,6 +285,15 @@ void BootHw_deinit(void)
     NVIC->ICER[i] = 0xFFFFFFFFUL;
     NVIC->ICPR[i] = 0xFFFFFFFFUL;
   }
+  /* the flash locked again, and the voltage range back to its reset value
+   * (range 4) if a write raised it: both as the chip comes out of reset, for
+   * the firmware and for ST's bootloader */
+  FLASH->NSCR |= FLASH_NSCR_LOCK;
+  if (flashVoltageSet)
+  {
+    PWR->VOSR &= ~PWR_VOSR_VOS_Msk;
+    flashVoltageSet = false;
+  }
   /* the backup registers back to their reset state; the firmware turns
    * access on again to read the hand-off block */
   PWR->DBPR &= ~PWR_DBPR_DBP;
@@ -194,19 +303,31 @@ void BootHw_deinit(void)
 /* ---- flash ---------------------------------------------------------------- */
 
 /* RM0456: whether program and erase are allowed in voltage range 4, the reset
- * range, is to be confirmed. Range 3 is set before the first write either way. */
-static void flashVoltage(void)
+ * range, is to be confirmed. Range 3 is set before the first write either way,
+ * and waited for as the HAL does: the regulator ready (VOSRDY), then the range
+ * in use (ACTVOSRDY). The boost (BOOSTEN), which only ranges 1 and 2 use, is
+ * off from reset and never turned on here. */
+static bool flashVoltage(void)
 {
-  if (!flashVoltageSet)
+  uint32_t ms = 0U;
+
+  if (flashVoltageSet)
   {
-    PWR->VOSR = (PWR->VOSR & ~PWR_VOSR_VOS_Msk) | PWR_VOSR_VOS_0; /* range 3 */
-    while ((PWR->VOSR & PWR_VOSR_VOSRDY) == 0U)
-    {
-    }
-    flashVoltageSet = true;
+    return true;
   }
+  PWR->VOSR = (PWR->VOSR & ~PWR_VOSR_VOS_Msk) | PWR_VOSR_VOS_0; /* range 3 */
+  while ((PWR->VOSR & PWR_VOSR_VOSRDY) == 0U || (PWR->SVMSR & PWR_SVMSR_ACTVOSRDY) == 0U)
+  {
+    if (tickElapsed() && ++ms > WAIT_VOS_MS)
+    {
+      return false;
+    }
+  }
+  flashVoltageSet = true;
+  return true;
 }
 
+/* The boot stage writes the app slot (a copy in) and the update records */
 static bool writable(uint32_t addr, uint32_t len)
 {
   uint32_t end = addr + len;
@@ -215,20 +336,37 @@ static bool writable(uint32_t addr, uint32_t len)
       || (addr >= FWU_STATUS_PAGE1_ADDR && end <= FWU_STATUS_PAGE2_ADDR + FWU_FLASH_PAGE_SIZE);
 }
 
-static void flashUnlock(void)
+static bool flashUnlock(void)
 {
-  flashVoltage();
+  if (!flashVoltage())
+  {
+    return false;
+  }
   if ((FLASH->NSCR & FLASH_NSCR_LOCK) != 0U)
   {
     FLASH->NSKEYR = FLASH_KEY1;
     FLASH->NSKEYR = FLASH_KEY2;
   }
+  return (FLASH->NSCR & FLASH_NSCR_LOCK) == 0U;
 }
 
-static bool flashWait(void)
+/* Errors left from before (a write cut by a reset, or ST's bootloader) would
+ * fail the next operation, so they are cleared before each one */
+static void flashClearErrors(void)
 {
+  FLASH->NSSR = FLASH_ERRORS | FLASH_NSSR_EOP; /* write 1 to clear */
+}
+
+static bool flashWait(uint32_t limitMs)
+{
+  uint32_t ms = 0U;
+
   while ((FLASH->NSSR & (FLASH_NSSR_BSY | FLASH_NSSR_WDW)) != 0U)
   {
+    if (tickElapsed() && ++ms > limitMs)
+    {
+      return false;
+    }
   }
   uint32_t errors = FLASH->NSSR & FLASH_ERRORS;
   FLASH->NSSR = errors | FLASH_NSSR_EOP; /* write 1 to clear */
@@ -237,10 +375,9 @@ static bool flashWait(void)
 
 static bool flashRead(uint32_t addr, void *dst, uint32_t len)
 {
-  BootHw_flashReadError = false;
-  memcpy(dst, (const void *) addr, len);
-  __DSB();
-  return !BootHw_flashReadError;
+  readBegin();
+  ShimFwu_copyFlash((uint8_t *) dst, addr, len);
+  return readEnd();
 }
 
 static bool flashWrite16(uint32_t addr, const void *src)
@@ -252,13 +389,17 @@ static bool flashWrite16(uint32_t addr, const void *src)
     return false;
   }
   memcpy(words, src, sizeof(words));
-  flashUnlock();
+  if (!flashUnlock() || !flashWait(WAIT_WRITE_MS))
+  {
+    return false;
+  }
+  flashClearErrors();
   FLASH->NSCR = FLASH_NSCR_PG;
   for (uint32_t i = 0U; i < 4U; i++)
   {
     ((volatile uint32_t *) addr)[i] = words[i];
   }
-  bool ok = flashWait();
+  bool ok = flashWait(WAIT_WRITE_MS);
   FLASH->NSCR &= ~FLASH_NSCR_PG;
   return ok;
 }
@@ -272,47 +413,75 @@ static bool flashErasePage(uint32_t addr)
   bool bank2 = addr >= FLASH_BANK2_ADDR;
   uint32_t page = (addr - (bank2 ? FLASH_BANK2_ADDR : FLASH_BASE)) / FWU_FLASH_PAGE_SIZE;
 
-  flashUnlock();
+  if (!flashUnlock() || !flashWait(WAIT_WRITE_MS))
+  {
+    return false;
+  }
+  flashClearErrors();
   FLASH->NSCR = FLASH_NSCR_PER | (page << FLASH_NSCR_PNB_Pos)
       | (bank2 ? FLASH_NSCR_BKER : 0U);
   FLASH->NSCR |= FLASH_NSCR_STRT;
-  bool ok = flashWait();
+  bool ok = flashWait(WAIT_ERASE_MS);
   FLASH->NSCR &= ~(FLASH_NSCR_PER | FLASH_NSCR_PNB_Msk | FLASH_NSCR_BKER);
+  BootHw_feedWatchdog();
   return ok;
 }
 
 const fwu_flash_ops_t BootHw_flashOps = { flashRead, flashWrite16, flashErasePage };
 
-bool BootHw_copyToApp(uint32_t from, uint32_t length, uint32_t expectCrc)
+bool BootHw_areaIntact(uint32_t addr, uint32_t length, uint32_t crc)
+{
+  uint32_t computed;
+
+  return length != 0U && length <= FWU_IMAGE_MAX_BYTES
+      && BootHw_imageCrc(addr, length, &computed) && computed == crc;
+}
+
+fwu_copy_result_t BootHw_copyToApp(uint32_t from, uint32_t length, uint32_t expectCrc)
 {
   uint8_t quad[16];
   uint32_t crc;
 
-  if (length > FWU_IMAGE_MAX_BYTES || (length % 16U) != 0U)
+  if (length == 0U || length > FWU_IMAGE_MAX_BYTES || (length % 16U) != 0U)
   {
-    return false;
+    return FWU_COPY_SOURCE_BAD;
+  }
+  /* the source first, before anything in the app slot is erased: a source
+   * that does not read back whole is no use, and the app slot keeps what it
+   * has */
+  if (!BootHw_areaIntact(from, length, expectCrc))
+  {
+    return FWU_COPY_SOURCE_BAD;
   }
   for (uint32_t off = 0U; off < length; off += FWU_FLASH_PAGE_SIZE)
   {
     if (!flashErasePage(FWU_APP_ADDR + off))
     {
-      return false;
+      return FWU_COPY_FAILED;
     }
   }
   for (uint32_t off = 0U; off < length; off += 16U)
   {
     if (!flashRead(from + off, quad, sizeof(quad)) || !flashWrite16(FWU_APP_ADDR + off, quad))
     {
-      return false;
+      return FWU_COPY_FAILED;
+    }
+    if ((off & 0x3FFUL) == 0U)
+    {
+      BootHw_feedWatchdog();
     }
   }
-  return BootHw_imageCrc(FWU_APP_ADDR, length, &crc) && crc == expectCrc;
+  return (BootHw_imageCrc(FWU_APP_ADDR, length, &crc) && crc == expectCrc) ?
+      FWU_COPY_OK :
+      FWU_COPY_FAILED;
 }
 
 /* ---- watchdog and the low-power wait -------------------------------------- */
 
 void BootHw_startWatchdog(void)
 {
+  uint32_t ms = 0U;
+
   if ((DCB->DHCSR & DCB_DHCSR_C_DEBUGEN_Msk) != 0U)
   {
     DBGMCU->APB1FZR1 |= DBGMCU_APB1FZR1_DBG_IWDG_STOP;
@@ -321,11 +490,16 @@ void BootHw_startWatchdog(void)
   IWDG->KR = 0x5555U; /* unlock PR and RLR */
   IWDG->PR = 7U;      /* /512: 32 kHz / 512 x 4096 = about 65 s */
   IWDG->RLR = 4095U;
-  /* the register updates only: SR also carries the early-wakeup flag */
+  /* the register updates only: SR also carries the early-wakeup flag. Bounded:
+   * if the update never lands, the reload below still restarts the count */
   while ((IWDG->SR & (IWDG_SR_PVU | IWDG_SR_RVU | IWDG_SR_WVU | IWDG_SR_EWU)) != 0U)
   {
+    if (tickElapsed() && ++ms > WAIT_IWDG_MS)
+    {
+      break;
+    }
   }
-  IWDG->KR = 0xAAAAU; /* reload */
+  IWDG->KR = IWDG_KEY_RELOAD;
 }
 
 void BootHw_waitForPowerThenReset(void)

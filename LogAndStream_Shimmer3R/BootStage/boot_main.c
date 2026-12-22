@@ -4,11 +4,14 @@
  * DEV-699: the Shimmer3R boot stage. It runs first at every reset, from the
  * first 32 KB of flash, and is never updated in the field.
  *
- * At each reset it reads the update records, asks ShimFwu_decide() what to do
- * (log-and-stream-common/FwUpdate/shimmer_fwu_boot.c), does it, writes the
- * records the action calls for, and asks again until the answer is to start
- * the firmware, to enter ST's system bootloader, or to wait for power.
- * docs/SHIMMER3R_FIRMWARE_UPDATE.md (in log-and-stream-common) describes it.
+ * At each reset it reads the hand-off block, then runs ShimFwu_bootRun()
+ * (log-and-stream-common/FwUpdate/shimmer_fwu_boot.c, where the host tests run
+ * it too): that reads the update records, asks ShimFwu_decide() what to do,
+ * copies a holding area into the app slot when the answer calls for it, writes
+ * the records the action calls for, and asks again until the answer is to start
+ * the firmware, to enter ST's system bootloader, or to wait for power. The
+ * boot stage then does that. docs/SHIMMER3R_FIRMWARE_UPDATE.md (in
+ * log-and-stream-common) describes it.
  *
  * Built by the firmware project's own build: ../makefile.targets.
  * Not bench-tested yet.
@@ -17,6 +20,7 @@
 #include <string.h>
 
 #include "FwUpdate/shimmer_fwu_boot.h"
+#include "FwUpdate/shimmer_fwu_flashread.h"
 #include "FwUpdate/shimmer_fwu_handoff.h"
 #include "FwUpdate/shimmer_fwu_image.h"
 #include "FwUpdate/shimmer_fwu_layout.h"
@@ -25,9 +29,11 @@
 #include "boot_hw.h"
 #include "stm32u5xx.h"
 
-#define ST_BOOTLOADER_ADDR  0x0BF90000UL
-#define BUTTON_HOLD_MS      3000U
-#define MAX_STEPS_PER_RESET 8U
+#define ST_BOOTLOADER_ADDR 0x0BF90000UL
+#define BUTTON_HOLD_MS     3000U
+/* SCB->VTOR at a real reset: the boot address, NSBOOTADD0 (0x08000000) */
+#define BOOT_ADDRESS       0x08000000UL
+#define VTOR_RESET_MARKER  0x7E5E7A9BUL
 #define RESET_CAUSE_FLAGS                                                \
   (RCC_CSR_OBLRSTF | RCC_CSR_PINRSTF | RCC_CSR_BORRSTF | RCC_CSR_SFTRSTF \
       | RCC_CSR_IWDGRSTF | RCC_CSR_WWDGRSTF | RCC_CSR_LPWRRSTF)
@@ -45,7 +51,8 @@ void Fault_Handler(void);
 static void boot_main(void) __attribute__((noreturn));
 
 /* The boot stage's own version, reported to hosts by the firmware's
- * capability reply. Change it whenever the boot stage changes. */
+ * capability reply. Change it whenever the boot stage changes, and add its
+ * hash to boot_stage_hashes.txt. */
 #define BOOT_STAGE_VERSION 1U
 
 /* The vector table, then the version marker at FWU_BOOT_VERSION_ADDR
@@ -83,6 +90,10 @@ __attribute__((section(".isr_vector"), used)) static const boot_vector_block_t b
 
 static fwu_store_t store;
 static fwu_state_t state;
+/* set just before the boot stage resets because VTOR was not the boot
+ * address, and checked after: if a real reset ever left VTOR elsewhere, the
+ * boot stage would otherwise reset for ever. Survives the reset in SRAM. */
+static uint32_t vtorResetMarker __attribute__((section(".noinit")));
 
 void Reset_Handler(void)
 {
@@ -99,30 +110,70 @@ void Reset_Handler(void)
 }
 
 /* A flash read that fails the error check (a write torn by a power cut) raises
- * an NMI. Note it and carry on: the reader treats what it read as invalid.
- * Any other NMI resets the chip. RM0456: the NMI routing for a double error. */
+ * an NMI. While the boot stage reads the records or an image, any NMI is taken
+ * as that read's error, whatever ECCD says by then: the boot stage has no other
+ * NMI source, and the U5 may raise the NMI twice for one error, the second
+ * time with ECCD already cleared. The reader then treats what it read as
+ * invalid. The flags are cleared and the clear is waited for before the
+ * return, so the same error does not raise it again. Any NMI outside those
+ * reads (a double error in the boot stage's own code) resets the chip.
+ * RM0456: the NMI routing for a double error. */
 void NMI_Handler(void)
 {
-  if ((FLASH->ECCR & FLASH_ECCR_ECCD) != 0U)
+  if (BootHw_flashReading)
   {
-    FLASH->ECCR = FLASH_ECCR_ECCD; /* write 1 to clear */
+    BootHw_clearFlashEcc();
     BootHw_flashReadError = true;
     return;
   }
   NVIC_SystemReset();
 }
 
-void Fault_Handler(void)
+void Fault_HandlerC(uint32_t *frame);
+
+/* A double error on a data read may also raise a bus error. With interrupts
+ * masked, as they are for the whole boot stage, it arrives as a HardFault
+ * (escalated) rather than a BusFault; both run this. While the boot stage
+ * reads flash, a precise bus error at a flash address is that read's error:
+ * noted, and the read resumed after the faulting load, whose data is
+ * discarded. The reads are built for that (FwUpdate/shimmer_fwu_flashread.h:
+ * plain loads, no write-back). Anything else resets the chip. */
+__attribute__((naked)) void Fault_Handler(void)
 {
+  __asm volatile("tst lr, #4      \n"
+                 "ite eq          \n"
+                 "mrseq r0, msp   \n"
+                 "mrsne r0, psp   \n"
+                 "b Fault_HandlerC\n");
+}
+
+void Fault_HandlerC(uint32_t *frame)
+{
+  uint32_t cfsr = SCB->CFSR;
+  uint32_t bfar = SCB->BFAR;
+
+  if (BootHw_flashReading && ShimFwu_isFlashReadBusError(cfsr, bfar))
+  {
+    SCB->CFSR = cfsr & SCB_CFSR_BUSFAULTSR_Msk; /* write 1 to clear */
+    SCB->HFSR = SCB_HFSR_FORCED_Msk;
+    BootHw_clearFlashEcc();
+    BootHw_flashReadError = true;
+    ShimFwu_stepOverLoad(frame); /* the stacked PC is the faulting load */
+    return;
+  }
   NVIC_SystemReset();
 }
 
 /* ---- the image in the app slot ------------------------------------------- */
 
+/* Header, link address, stack pointer, reset vector and CRC, every read a
+ * flagged one: a slot torn by a power cut during a copy reads as no image,
+ * never as a fault, so the decision runs and 0x09 and the button still work */
 static bool appImage(uint32_t *crc, uint32_t *length)
 {
   fwu_image_header_t hdr;
   uint32_t computed;
+  uint32_t vec[2];
 
   if (!BootHw_flashOps.read(FWU_APP_ADDR + FWU_IMAGE_HEADER_OFFSET, &hdr, sizeof(hdr))
       || ShimFwu_checkHeader(&hdr, FWU_IMAGE_MAX_BYTES, FWU_APP_ADDR) != FWU_HDR_OK)
@@ -130,10 +181,8 @@ static bool appImage(uint32_t *crc, uint32_t *length)
     return false;
   }
   /* the stack pointer and reset vector must at least point somewhere sane */
-  uint32_t sp = *(volatile const uint32_t *) FWU_APP_ADDR;
-  uint32_t pc = *(volatile const uint32_t *) (FWU_APP_ADDR + 4U);
-  if ((sp & 0xFF000000UL) != 0x20000000UL || pc < FWU_APP_ADDR
-      || pc >= FWU_APP_ADDR + hdr.imageLength)
+  if (!BootHw_flashOps.read(FWU_APP_ADDR, vec, sizeof(vec)) || (vec[0] & 0xFF000000UL) != 0x20000000UL
+      || vec[1] < FWU_APP_ADDR || vec[1] >= FWU_APP_ADDR + hdr.imageLength)
   {
     return false;
   }
@@ -144,21 +193,6 @@ static bool appImage(uint32_t *crc, uint32_t *length)
   *crc = hdr.imageCrc32;
   *length = hdr.imageLength;
   return true;
-}
-
-static uint32_t areaAddr(fwu_loc_t loc)
-{
-  return (loc == FWU_LOC_AREA2) ? FWU_AREA2_ADDR : FWU_AREA1_ADDR;
-}
-
-static const fwu_area_state_t *areaState(fwu_loc_t loc)
-{
-  return &state.area[(loc == FWU_LOC_AREA2) ? 1 : 0];
-}
-
-static bool record(fwu_rec_type_t type, fwu_loc_t loc, uint8_t count, uint32_t crc, uint32_t len)
-{
-  return ShimFwu_append(&BootHw_flashOps, &store, type, loc, count, crc, len);
 }
 
 /* ---- leaving the boot stage ---------------------------------------------- */
@@ -182,13 +216,16 @@ static void jumpTo(uint32_t vectorTable)
   }
 }
 
-static void startApp(void) __attribute__((noreturn));
+static void startApp(bool countThisStart) __attribute__((noreturn));
 
-static void startApp(void)
+static void startApp(bool countThisStart)
 {
   volatile fwu_handoff_t *h = FWU_HANDOFF;
 
-  h->failedStarts++;
+  if (countThisStart)
+  {
+    h->failedStarts++;
+  }
   ShimFwu_handoffSeal(h);
   BootHw_startWatchdog();
   jumpTo(FWU_APP_ADDR);
@@ -216,8 +253,33 @@ static bool externalPower(void)
 static void boot_main(void)
 {
   volatile fwu_handoff_t *h = FWU_HANDOFF;
-  bool stRequested;
-  bool trialBlocked = false;
+  fwu_boot_run_t run;
+  bool countThisStart;
+
+  memset(&run, 0, sizeof(run));
+
+  /* The boot stage counts on the reset state: the 4 MHz MSIS clock, its own
+   * vectors, nothing else running. Entered any other way (ST's bootloader
+   * leaving by Go or DFU leave, DEV-1316), start again from a reset. Every
+   * reset sets a flag in RCC_CSR and the boot stage clears them below, so none
+   * set means this start was a jump. A clock other than MSIS means the same. */
+  if ((RCC->CSR & RESET_CAUSE_FLAGS) == 0U || (RCC->CFGR1 & RCC_CFGR1_SWS) != 0U)
+  {
+    NVIC_SystemReset();
+  }
+  /* So does VTOR away from the boot address, which catches a Go whose reset
+   * flags are still set (a release from before the boot stage never clears
+   * them, and its jump to ST's bootloader runs on MSIS). Not while docked: the
+   * dock may still hold BOOT0 high, and a reset would go back into ST's
+   * bootloader. And only once: after that reset VTOR is the boot address. */
+  if (SCB->VTOR != BOOT_ADDRESS && vtorResetMarker != VTOR_RESET_MARKER
+      && !BootHw_isDockedAtEntry())
+  {
+    vtorResetMarker = VTOR_RESET_MARKER;
+    __DSB();
+    NVIC_SystemReset();
+  }
+  vtorResetMarker = 0U;
 
   BootHw_init();
 
@@ -225,105 +287,62 @@ static void boot_main(void)
   {
     h->bootloaderRequest = 0U;
     h->failedStarts = 0U;
+    h->reserved = 0U;
+    h->compactRequest = 0U;
+    h->pendingRecord = 0U;
   }
   h->resetCause = RCC->CSR & RESET_CAUSE_FLAGS;
   RCC->CSR |= RCC_CSR_RMVF;
-  stRequested = (h->bootloaderRequest == FWU_REQUEST_ST_BOOTLOADER);
+  run.stBootloaderRequested = (h->bootloaderRequest == FWU_REQUEST_ST_BOOTLOADER);
+  /* a reset the firmware chose, or one under a debugger (each relaunch is a
+   * start that may never get healthy): not a failed start */
+  countThisStart = (h->bootloaderRequest != FWU_REQUEST_PLAIN_RESET)
+      && (DCB->DHCSR & DCB_DHCSR_C_DEBUGEN_Msk) == 0U;
   h->bootloaderRequest = 0U;
   ShimFwu_handoffSeal(h);
 
   /* the button hold, with external power (ST's bootloader never sleeps) */
-  if (!stRequested && externalPower() && BootHw_isButtonPressed())
+  if (!run.stBootloaderRequested && externalPower() && BootHw_isButtonPressed())
   {
-    stRequested = BootHw_buttonHeldMs(BUTTON_HOLD_MS);
+    run.stBootloaderRequested = BootHw_buttonHeldMs(BUTTON_HOLD_MS);
   }
 
-  for (uint32_t step = 0U; step < MAX_STEPS_PER_RESET; step++)
+  /* the firmware asks for a compaction when a record would not write, and
+   * hands over a CONFIRM or RESULT that would not write. Both are cleared
+   * once served, not before: a compaction cut short is tried again. */
+  run.externalPower = externalPower;
+  run.appImage = appImage;
+  run.areaIntact = BootHw_areaIntact;
+  run.copyToApp = BootHw_copyToApp;
+  run.failedStarts = h->failedStarts;
+  run.compactRequested = (h->compactRequest == FWU_REQUEST_COMPACT);
+  run.pendingRecord = h->pendingRecord;
+
+  fwu_boot_decision_t d = ShimFwu_bootRun(&BootHw_flashOps, &store, &state, &run);
+
+  if (run.compactRequestServed)
   {
-    fwu_boot_inputs_t in;
-
-    ShimFwu_scan(&BootHw_flashOps, &store, &state);
-    if (store.page != 0U && store.nextSlot > FWU_SLOTS_PER_PAGE - FWU_COMPACT_BELOW_FREE)
-    {
-      (void) ShimFwu_compact(&BootHw_flashOps, &store, &state);
-    }
-
-    memset(&in, 0, sizeof(in));
-    in.stBootloaderRequested = stRequested;
-    in.externalPower = externalPower();
-    in.appValid = appImage(&in.appCrc, &in.appLength);
-    in.failedStarts = h->failedStarts;
-    in.trialBlocked = trialBlocked;
-
-    fwu_boot_decision_t d = ShimFwu_decide(&state, &in);
-
-    switch (d.action)
-    {
-    case FWU_BOOT_ENTER_ST_BOOTLOADER:
-      enterStBootloader();
-
-    case FWU_BOOT_WAIT_FOR_POWER:
-      BootHw_waitForPowerThenReset();
-
-    case FWU_BOOT_INSTALL:
-    {
-      const fwu_area_state_t *a = areaState(d.location);
-      uint32_t crc = a->crc;
-      uint32_t len = a->length;
-
-      if (BootHw_copyToApp(areaAddr(d.location), len, crc))
-      {
-        record(FWU_REC_TRIAL, d.location, 0U, crc, len);
-      }
-      else
-      {
-        record(FWU_REC_INVALIDATE, d.location, 0U, 0U, 0U);
-        record(FWU_REC_RESULT, FWU_LOC_NONE, FWU_RESULT_INCOMPLETE, 0U, 0U);
-      }
-      break;
-    }
-
-    case FWU_BOOT_REFUSE_INSTALL:
-      record(FWU_REC_INVALIDATE, d.location, 0U, 0U, 0U);
-      record(FWU_REC_RESULT, FWU_LOC_NONE, FWU_RESULT_INCOMPLETE, 0U, 0U);
-      break;
-
-    case FWU_BOOT_FAIL_TRIAL:
-      record(FWU_REC_TRIAL_FAILED, FWU_LOC_APP, 0U, state.trialCrc, 0U);
-      break;
-
-    case FWU_BOOT_RESTORE:
-      if (!BootHw_copyToApp(areaAddr(d.location), state.confirmedLength, state.confirmedCrc))
-      {
-        record(FWU_REC_INVALIDATE, d.location, 0U, 0U, 0U);
-      }
-      break;
-
-    case FWU_BOOT_START_TRIAL:
-      /* every start of a trial is counted before it runs; if the record will
-       * not write, the previous firmware is restored instead */
-      if (!record(FWU_REC_ATTEMPT, FWU_LOC_APP, d.count, state.trialCrc, 0U))
-      {
-        trialBlocked = true;
-        break;
-      }
-      h->failedStarts = 0U; /* the trial has its own count, in the records */
-      startApp();
-
-    case FWU_BOOT_ADOPT_AND_START:
-      record(FWU_REC_ADOPT, FWU_LOC_APP, 0U, in.appCrc, in.appLength);
-      startApp();
-
-    case FWU_BOOT_START:
-    default:
-      startApp();
-    }
+    h->compactRequest = 0U;
   }
-
-  /* the steps did not settle: should not happen */
-  if (externalPower())
+  if (run.pendingRecordServed)
   {
+    h->pendingRecord = 0U;
+  }
+  switch (d.action)
+  {
+  case FWU_BOOT_ENTER_ST_BOOTLOADER:
     enterStBootloader();
+
+  case FWU_BOOT_WAIT_FOR_POWER:
+    ShimFwu_handoffSeal(h);
+    BootHw_waitForPowerThenReset();
+
+  default:
+    /* a trial start, and a new image from outside, start their own count */
+    if (run.zeroFailedStarts)
+    {
+      h->failedStarts = 0U;
+    }
+    startApp(countThisStart);
   }
-  BootHw_waitForPowerThenReset();
 }

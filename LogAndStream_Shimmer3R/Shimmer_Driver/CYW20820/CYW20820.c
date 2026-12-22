@@ -14,6 +14,7 @@
 #include <CYW20820/hal_CYW20820.h>
 #include <stdlib.h>
 
+#include "FwUpdate/shimmer_fwu_session.h"
 #include "main.h"
 #include "rtc.h"
 #include "usart.h"
@@ -395,8 +396,17 @@ void BT_rebootAfterModuleRestart(void)
            "unusable until the sensor restarts\r\n");
     return;
   }
+  /* DEV-699: nor in the middle of a firmware update session, whose flash
+   * writes a reset would cut */
+  if (ShimFwu_sessionActive())
+  {
+    printf("BT module restart: firmware update in progress, so not "
+           "rebooting\r\n");
+    return;
+  }
   printf("BT module restart: rebooting the MCU to re-provision it\r\n");
-  platform_reset();
+  /* a planned reset: the boot stage does not count it as a failed start */
+  platform_resetPlanned();
 }
 
 /* The boot banner carries the application version as "E=" + 8 hex digits

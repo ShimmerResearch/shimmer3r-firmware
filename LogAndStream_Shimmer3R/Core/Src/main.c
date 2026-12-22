@@ -163,6 +163,10 @@ int _write(int file, char *ptr, int len)
 
 void Init()
 {
+  /* DEV-699: before the first flagged flash read (infomem, in
+   * LogAndStream_init) */
+  FwUpdate_installFaultHandlers();
+
   LogAndStream_init();
 
   /* DEV-699: the update session, before any command can arrive */
@@ -422,8 +426,13 @@ static uint32_t Lse_bringUp(void)
 
   gLseBootNote = "backup-domain reset forced (latched LSE state cleared; RTC "
                  "time lost) and MEDIUMHIGH start retried";
+  /* DEV-699: the boot stage's hand-off block lives in the backup registers;
+   * kept across this reset, so its start count still counts */
+  uint32_t handoffSaved[FWU_HANDOFF_WORDS];
+  FwUpdate_saveHandoff(handoffSaved);
   __HAL_RCC_BACKUPRESET_FORCE();
   __HAL_RCC_BACKUPRESET_RELEASE();
+  FwUpdate_restoreHandoff(handoffSaved);
   level = Lse_startAtMediumHigh();
   if (level != 0xFFFFFFFFU)
   {
@@ -985,6 +994,11 @@ void JumpToBootloaderIfRequired(void)
       {
         //Button pressed for long enough, jump to bootloader
         JumpToBootloader();
+        /* DEV-699: back here only on battery, where the request is ignored.
+         * Clear the hold so the boot LEDs stop showing the bootloader entry
+         * and show the boot stages and errors again. */
+        shimmerStatus.bslCheckTimeMs = 0;
+        break;
       }
     }
   }
@@ -993,6 +1007,16 @@ void JumpToBootloaderIfRequired(void)
 HAL_StatusTypeDef checknBoot0OptionByte(void)
 {
   FLASH_OBProgramInitTypeDef OB;
+
+  /* DEV-699: the right nBOOT0 depends on the board, read from the daughter
+   * card ID. Without that read (one failed read at a start) the board is
+   * unknown: leave the option byte alone rather than flip it and flip it back
+   * at the next start, two option-byte resets that a trial would count as
+   * two failed starts. */
+  if (!ShimBrd_isDaughterCardIdSet())
+  {
+    return HAL_OK;
+  }
   HAL_FLASHEx_OBGetConfig(&OB);
 
   uint32_t nBoot0State = ShimBrd_checkCorrectStateForBoot0() ? FLASH_OPTR_nBOOT0_Msk : 0U;

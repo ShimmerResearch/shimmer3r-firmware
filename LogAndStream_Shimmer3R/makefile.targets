@@ -53,6 +53,8 @@ $(FWU_BOOT_HEX): $(FWU_BOOT_ELF)
 fwu-images: $(FWU_BOOT_HEX) $(FWU_NAME).hex
 ifeq ($(FWU_PYTHON),)
 	@echo "makefile.targets: Python 3 not found, so $(FWU_NAME)_update.hex and _combined.hex were not made"
+	@echo "makefile.targets: the ones from an earlier build are deleted, so no launch flashes old code"
+	-rm -f $(FWU_NAME)_update.hex $(FWU_NAME)_combined.hex
 else
 	$(FWU_PYTHON) ../../scripts/fwu_make_images.py --app $(FWU_NAME).hex --boot $(FWU_BOOT_HEX) \
 		--out-dir . --name $(FWU_NAME)

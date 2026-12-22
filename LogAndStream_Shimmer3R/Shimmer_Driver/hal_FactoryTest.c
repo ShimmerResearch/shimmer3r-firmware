@@ -1369,8 +1369,11 @@ void ShimFactoryTest_sendReportImpl(const char *str, factory_test_target_t facto
     break;
   case PRINT_TO_BT_UART:
     ShimBt_writeToTxBufAndSend((uint8_t *) str, strlen(str), SHIMMER_CMD);
-    //wait for msg to finish transmitting
-    while (ShimBt_getUsedSpaceInBtTxBuf() > 0)
+    /* wait for the message to go, for at most 5 s: the factory test runs in
+     * a watchdog bracket (TASK_FACTORY_TEST), so a radio that never takes it
+     * must not hold the test, and the unit, for ever (DEV-699) */
+    for (uint32_t waitedMs = 0U;
+         ShimBt_getUsedSpaceInBtTxBuf() > 0 && waitedMs < 5000U; waitedMs += 100U)
     {
       HAL_Delay(100);
     }

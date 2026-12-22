@@ -68,7 +68,8 @@ jobs:
           done
           mkdir -p images
           python3 scripts/fwu_make_images.py --app "$HEX" --boot "$BOOT_HEX" \
-            --out-dir images --name "$PROJECT_DIR"
+            --out-dir images --name "$PROJECT_DIR" \
+            --boot-hashes "$PROJECT_DIR/BootStage/boot_stage_hashes.txt"
           {
             echo "### Shimmer3R $BUILD_CONFIG build"
             echo ""
