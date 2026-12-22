@@ -178,6 +178,8 @@ bool isBtInitCmdsRunning(void);
 void BT_handleUnexpectedModuleBoot(const char *how);
 void BT_rebootAfterModuleRestart(void);
 void BT_serviceModuleRestart(void);
+void BT_advStartTick(void);
+void BT_serviceDeferredAdvStart(void);
 bool isBtFactoryResetCmdsRunning(void);
 uint8_t isBtFactoryResetEepromStepPending(void);
 void BT_runFactoryResetEepromStep(void);

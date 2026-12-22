@@ -304,6 +304,38 @@ static volatile uint8_t btModuleStopping = 0;
 
 /* Bumped on every deliberate start and stop of the module. */
 static volatile uint32_t btModuleEpoch = 0;
+
+/* DEV-1824: after power-on, advertising starts BT_ADV_START_DELAY_TICKS after
+ * the module's boot message, not as soon as the module is set up.
+ *
+ * About 3.0 s after its boot message the IF820 stops serving a BLE link that is
+ * already up. The sensor keeps sending, the host receives nothing more, and the
+ * link times out. Bench, v1.4.16.16, a stream started as soon as the link was
+ * up: 9 of 10 power-ons lost the link, always within 20 ms of the same moment
+ * after the boot message, while the MCU was idle. A link made after that moment
+ * is not affected. The cause is inside the module, so this only keeps hosts
+ * from connecting until it has passed.
+ *
+ * TIM6's 100 ms blink tick does the counting: it runs in sleep, and unlike an
+ * RTC alarm it does not move when a host sets the clock. The first tick can
+ * come at once, so 36 ticks is 3.5 to 3.6 s. */
+#define BT_ADV_START_DELAY_TICKS   36U
+/* How long to wait for the module's reply to a step before going on to the
+ * next one, in 100 ms ticks. The whole list normally takes well under 0.1 s. */
+#define BT_ADV_START_TIMEOUT_TICKS 20U
+/* How often to run the list if a reply is missed. */
+#define BT_ADV_START_ATTEMPTS      3U
+/* Ticks until advertising is due, 0 = not counting. */
+static volatile uint8_t btAdvStartCountdown = 0;
+/* Advertising is due; the main loop starts it. */
+static volatile uint8_t btAdvStartDue = 0;
+/* The btBootStagesStartAdvertising list is running. */
+static volatile uint8_t btAdvStartRunning = 0;
+/* Ticks left for the module's reply. */
+static volatile uint8_t btAdvStartTimeout = 0;
+/* A reply was missed in this run of the list. */
+static volatile uint8_t btAdvStartReplyMissed = 0;
+static volatile uint8_t btAdvStartAttemptsLeft = 0;
 /* Set by the interrupt when it sees a sign, cleared once the alarm is armed. */
 static volatile uint8_t btModuleRestartSeen = 0;
 static const char *volatile btModuleRestartHow = "";
@@ -347,6 +379,11 @@ static void btBumpModuleEpoch(void)
   /* A sign recorded before this deliberate stop/start belongs to the module
    * being stopped; it must not arm a reboot under the new epoch. */
   btModuleRestartSeen = 0;
+  /* DEV-1824: so does an advertising start that is still to come */
+  btAdvStartCountdown = 0;
+  btAdvStartDue = 0;
+  btAdvStartRunning = 0;
+  btAdvStartTimeout = 0;
   __set_PRIMASK(primask);
 }
 
@@ -606,8 +643,14 @@ static uint8_t btBootStagesFirstBoot[] = { WAIT_FOR_BOOT_STAGE1, WAIT_FOR_BOOT_S
 #if USE_GET_SET_ADV_PARAM
   GET_ADVERTISING_PARAMETERS, SET_ADVERTISING_PARAMETERS,
 #endif
-  GET_CONN_PARAMETERS, SET_CONN_PARAMETERS, GET_SECURITY_PARAMETERS, SET_SECURITY_PARAMETERS,
-  GET_PIN_CODE, SET_PIN_CODE, SET_CYSPP_PACKETIZATION, START_BLE_ADVERTISING_STAGE1,
+  GET_CONN_PARAMETERS, SET_CONN_PARAMETERS, GET_SECURITY_PARAMETERS,
+  SET_SECURITY_PARAMETERS, GET_PIN_CODE, SET_PIN_CODE, SET_CYSPP_PACKETIZATION,
+  /* Advertising is started later, from btBootStagesStartAdvertising */
+  FINISH };
+
+/* DEV-1824: the end of the first-boot sequence, run from the main loop by
+ * BT_serviceDeferredAdvStart() */
+static uint8_t btBootStagesStartAdvertising[] = { START_BLE_ADVERTISING_STAGE1,
   START_BLE_ADVERTISING_STAGE2, START_BT_ADVERTISING, FINISH };
 
 static uint8_t btBootStagesSubsequentBoot[] = { WAIT_FOR_BOOT_STAGE1,
@@ -799,6 +842,11 @@ void btInitCommands(void)
         btTransparentMode ? "transparent bridge" : "SPP_SEND framing",
         (unsigned long) rsp_system_query_firmware_version.app,
         btModuleBuildTag[0] ? ", build " : "", btModuleBuildTag);
+    if (btInitCmdsSteps == &btBootStagesFirstBoot[0])
+    {
+      btAdvStartAttemptsLeft = BT_ADV_START_ATTEMPTS;
+      btAdvStartCountdown = BT_ADV_START_DELAY_TICKS;
+    }
   }
 
   if (btInitCmdsStep == ENTER_BINARY_MODE)
@@ -1512,6 +1560,18 @@ void btInitCommands(void)
       btFactoryResetCmdsRunning = 0;
       btIsFactoryResetted = true;
     }
+    else if (btAdvStartRunning)
+    {
+      /* DEV-1824: the module was already initialised when this list started,
+       * so btIsInitialised_cb() must not run again */
+      btAdvStartRunning = 0;
+      btAdvStartTimeout = 0;
+      btInitCmdsRunning = 0;
+      if (btAdvStartReplyMissed && btAdvStartAttemptsLeft)
+      {
+        btAdvStartDue = 1;
+      }
+    }
     else
     {
       btInitCmdsRunning = 0;
@@ -1519,6 +1579,89 @@ void btInitCommands(void)
     }
     return;
   }
+}
+
+/* DEV-1824: called every 100 ms from the blink timer interrupt. Only counts;
+ * BT_serviceDeferredAdvStart() does the work. */
+void BT_advStartTick(void)
+{
+  if (btAdvStartCountdown && (--btAdvStartCountdown == 0U))
+  {
+    btAdvStartDue = 1;
+  }
+  if (btAdvStartTimeout)
+  {
+    btAdvStartTimeout--;
+  }
+  if (btAdvStartDue || btAdvStartRunning)
+  {
+    /* Wake the main loop, which may be in sleep-on-exit */
+    HAL_PWR_DisableSleepOnExit();
+  }
+}
+
+/* DEV-1824: starts advertising once it is due. Called from the main loop, which
+ * only runs once the boot sequence has finished. It does not block: the
+ * module's replies step the list on, as they do at boot.
+ *
+ * At boot a missed reply ends in btCommWithDiffBaudRates() restarting the
+ * module. Nothing does that here, and a unit that never advertises cannot be
+ * reached over Bluetooth until it is power-cycled. So a missed reply is
+ * skipped, which keeps a problem with BLE from costing Classic as well, and the
+ * list is run again when it ends.
+ *
+ * Nothing is sent while a host is connected, which it can be if the first run
+ * got BLE going but missed the reply: the module takes what the MCU sends as
+ * data for the host then. The rest waits until the link is down. */
+void BT_serviceDeferredAdvStart(void)
+{
+  if (btAdvStartRunning && (btAdvStartTimeout == 0U))
+  {
+    /* The reply can still arrive in the BT UART interrupt while this decides
+     * that it has not, so claim the step with interrupts held off */
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    uint8_t replyMissed = btAdvStartRunning && (btAdvStartTimeout == 0U);
+    uint8_t hostConnected = shimmerStatus.btConnected;
+    if (replyMissed)
+    {
+      setExpectedResponse(EZS_IDX_EVT_MAX);
+      resetEzsPendingResponse();
+      btAdvStartReplyMissed = 1;
+      btAdvStartTimeout = BT_ADV_START_TIMEOUT_TICKS;
+      if (hostConnected)
+      {
+        btAdvStartRunning = 0;
+        btInitCmdsRunning = 0;
+        btAdvStartDue = (btAdvStartAttemptsLeft != 0U);
+      }
+    }
+    __set_PRIMASK(primask);
+    if (replyMissed && !hostConnected)
+    {
+      printf("Start advertising: no reply from the module, next step\r\n");
+      btInitCommands();
+    }
+    return;
+  }
+
+  if (!btAdvStartDue || !shimmerStatus.btIsInitialised || shimmerStatus.btConnected
+      || btModuleStopping || btInitCmdsRunning || btFactoryResetCmdsRunning)
+  {
+    return;
+  }
+
+  btAdvStartDue = 0;
+  btAdvStartAttemptsLeft--;
+  btAdvStartReplyMissed = 0;
+  setExpectedResponse(EZS_IDX_EVT_MAX);
+  setBtInitCmdsSteps(&btBootStagesStartAdvertising[0]);
+  btInitCmdsStepIdx = 0;
+  btInitCmdsStep = btBootStagesStartAdvertising[0];
+  btAdvStartTimeout = BT_ADV_START_TIMEOUT_TICKS;
+  btAdvStartRunning = 1;
+  btInitCmdsRunning = 1;
+  btInitCommands();
 }
 
 uint8_t isEzsBaudRateDelayPending(void)

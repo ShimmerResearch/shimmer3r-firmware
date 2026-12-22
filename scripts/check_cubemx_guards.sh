@@ -72,6 +72,8 @@ forbid() { # file, fixed string, why it must not be there
 echo "Hand-written code that CubeMX regeneration is known to delete:"
 require      "$B/Core/Src/main.c"    "LSE_START_TIMEOUT_MS"          "DEV-866 LSE start + recovery"
 require      "$B/Core/Src/main.c"    "BT_serviceModuleRestart();"    "DEV-1164 arms the post-OTA MCU reboot in task context"
+require      "$B/Core/Src/main.c"    "BT_serviceDeferredAdvStart();" "DEV-1824 starts BLE and Classic advertising (else no Bluetooth)"
+require      "$B/Core/Src/tim.c"     "BT_advStartTick();"            "DEV-1824 counts down to the advertising start (else no Bluetooth)"
 require      "$B/Core/Src/rtc.c"     "Boot_rtcIsOnLsiFallback"       "DEV-866 LSI limp-home (else a dead LSE hangs boot)"
 require      "$B/Core/Src/rtc.c"     "RTC_shiftToTicks(data->ticks)" "DEV-1161 sub-second time-set (SSR is read-only)"
 require      "$B/Core/Src/rtc.c"     "RTC_shiftAlarmsAfterSet((time_t)" "DEV-594 Alarm A re-armed after a clock set (else the battery read stops)"
