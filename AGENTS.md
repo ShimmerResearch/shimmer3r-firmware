@@ -101,8 +101,11 @@ Rules:
   name) for the dock, ST's DFU, the factory and the debugger; `_update.hex` (firmware alone) for
   the update commands. The `.elf` has the firmware's symbols only.
 - **`FWU_MIN_IMAGE_VERSION`** is the oldest firmware the update commands install. Set it to the
-  version of the first release with the boot stage when that release is cut (it is `v1.01.028` until
-  then).
+  version of the first release with the boot stage when that release is cut (it is `v1.01.032`, the
+  tree's own version, until then).
+- **`BootStage/boot_stage_hashes.txt`** pins the boot stage's bytes per `BOOT_STAGE_VERSION`; CI fails
+  a build whose boot stage differs. A boot stage that changes needs a new version and a new line (CI's
+  failure message gives it).
 - The boot stage is **not** write-protected, by decision: ST's bootloader and the dock can replace it,
   and an old release flashed that way removes it.
 

@@ -7,12 +7,14 @@ ST's system bootloader, or a low-power wait for USB power.
 
 | File | What it does |
 |---|---|
-| `boot_main.c` | Vector table, start-up, the decision loop, the jump |
-| `boot_hw.c`, `boot_hw.h` | Pins, tick, CRC peripheral, flash, watchdog, the low-power wait, at register level |
-| `bootstage.ld` | Linker script: 32 KB of flash at `0x08000000`, 32 KB of SRAM1 |
+| `boot_main.c` | Vector table, start-up and its reset-state guard, the flash-error NMI and fault handlers, the jump |
+| `boot_hw.c`, `boot_hw.h` | Pins, tick, CRC peripheral, flash (flagged reads, bounded waits), the copy into the app slot, watchdog, the low-power wait, at register level |
+| `bootstage.ld` | Linker script: 32 KB of flash at `0x08000000`, 32 KB of SRAM1, a `.noinit` word |
+| `boot_stage_hashes.txt` | The boot stage's bytes pinned per `BOOT_STAGE_VERSION`; CI fails a build that differs |
 
-The rules it follows are in log-and-stream-common: `FwUpdate/` (the records and
-`ShimFwu_decide()`) and `docs/SHIMMER3R_FIRMWARE_UPDATE.md`.
+The rules it follows are in log-and-stream-common: `FwUpdate/` (the records,
+`ShimFwu_decide()` and the boot stage's loop, `ShimFwu_bootRun()`, all run by
+the host tests too) and `docs/SHIMMER3R_FIRMWARE_UPDATE.md`.
 
 ## Building
 
@@ -25,13 +27,18 @@ compiles this folder itself: it is not one of the project's source folders.
 The same build then writes `LogAndStream_Shimmer3R_combined.hex` (this boot
 stage and the stamped firmware) and `LogAndStream_Shimmer3R_update.hex` (the
 stamped firmware alone), with `../../scripts/fwu_make_images.py`. That needs
-Python 3.
+Python 3; without it the build deletes the images of an earlier build. A boot
+stage that changes needs a new `BOOT_STAGE_VERSION` in `boot_main.c` and a new
+line in `boot_stage_hashes.txt` (CI's failure message gives it).
 
 ## Flashing
 
 Flash `LogAndStream_Shimmer3R_combined.hex`. The Debug and Release launch
 configurations do: they download the combined image and load the symbols from
-the firmware's `.elf`. The plain `LogAndStream_Shimmer3R.hex` is not stamped,
+the firmware's `.elf`. The combined image's start address is the boot stage's
+reset vector, so a session that honours it starts in the boot stage, as the
+unit does. A start under a debugger is not counted towards the 10-start limit,
+so relaunching does not lead to ST's bootloader. The plain `LogAndStream_Shimmer3R.hex` is not stamped,
 and the boot stage will not start it.
 
 Flashing does not touch the update records in bank 2. A build the records show
@@ -41,4 +48,5 @@ erase the status pages (`0x083F4000`-`0x083F7FFF`) as well.
 
 ## Status
 
-Built, not yet run on hardware.
+Built, not yet run on hardware. Round 1 of the second review's fixes are in
+(22 December 2026).
