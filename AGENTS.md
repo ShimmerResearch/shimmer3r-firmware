@@ -107,7 +107,7 @@ Rules:
   These two files are never released: `fwu_make_images.py` writes them only with `--debug-images`,
   which `makefile.targets` passes and the CI workflows do not.
 - **`FWU_MIN_IMAGE_VERSION`** is the oldest firmware the update commands install. Set it to the
-  version of the first release with the boot stage when that release is cut (it is `v1.01.028`
+  version of the first release with the boot stage when that release is cut (it is `v1.01.031`
   until then).
 - The boot stage is **not** write-protected, by decision: ST's bootloader and the dock can replace
   it, and an old release flashed that way removes it.
