@@ -102,11 +102,12 @@ enum BT_SET_COMMAND_STAGES
   UPDATE_UART_SETTINGS_STAGE4,
   UPDATE_UART_SETTINGS_STAGE5,
   PING,
+  GET_FIRMWARE_VERSION,
   GET_BT_PARAMETERS,
+  STORE_BT_FLAGS,
   STOP_BT_ADVERTISING,
   STOP_BLE_ADVERTISING_STAGE1,
   STOP_BLE_ADVERTISING_STAGE2,
-  GET_FIRMWARE_VERSION,
   GET_BT_DEVICE_CLASS,
   SET_BT_DEVICE_CLASS,
   /* GET_BT_MAC_ID to SET_DEVICE_NAME_BLE should be grouped together */
@@ -178,6 +179,8 @@ bool isBtInitCmdsRunning(void);
 void BT_handleUnexpectedModuleBoot(const char *how);
 void BT_rebootAfterModuleRestart(void);
 void BT_serviceModuleRestart(void);
+void BT_advStartTick(void);
+void BT_serviceDeferredAdvStart(void);
 bool isBtFactoryResetCmdsRunning(void);
 uint8_t isBtFactoryResetEepromStepPending(void);
 void BT_runFactoryResetEepromStep(void);

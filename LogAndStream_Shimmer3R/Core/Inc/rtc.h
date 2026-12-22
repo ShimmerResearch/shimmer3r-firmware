@@ -46,6 +46,8 @@ extern "C"
 #define RTC_STATUS_INIT_OK 0x1234       /* RTC initialised */
 #define RTC_STATUS_TIME_OK 0x4321       /* RTC time OK */
 #define RTC_STATUS_ZERO    0x0000
+/* Reboots in a row to get the Bluetooth module to advertise (DEV-1824) */
+#define RTC_BT_REBOOTS_REG RTC_BKP_DR18
 
   typedef enum
   {
@@ -91,6 +93,8 @@ extern "C"
   void RTC_stopSdSyncAlarm(void);
   uint32_t RTC_takeSdSyncTicks(void);
   uint8_t RTC_isRwcTimeSet(void);
+  uint32_t RTC_getBtRebootCount(void);
+  void RTC_setBtRebootCount(uint32_t count);
 
   /* USER CODE END Prototypes */
 

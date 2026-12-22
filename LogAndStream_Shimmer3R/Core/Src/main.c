@@ -566,6 +566,10 @@ int main(void)
      * context (the BT UART interrupt only records it). */
     BT_serviceModuleRestart();
 
+    /* DEV-1824: start advertising once the IF820 is past the moment after its
+     * boot at which it drops a BLE link */
+    BT_serviceDeferredAdvStart();
+
     /* DEV-99: one block of audio ahead of every task, only if the capture
      * ring has passed half full and not yet overrun (TASK_AUDIO itself is the
      * lowest priority) */
