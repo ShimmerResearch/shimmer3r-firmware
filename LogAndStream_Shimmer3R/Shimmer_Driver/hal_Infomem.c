@@ -103,7 +103,12 @@ void InfoMem_update(uint8_t *configBytePtr, uint8_t *calibDumpPtr)
   if (configBytePtr != 0)
   {
 #if defined(SHIMMER3R)
-    for (j = 0; j < INFOMEM_CONFIG_SIZE; j += QUAD_WORD_BYTE_SIZE)
+    /* DEV-699: the first block last (below). It holds sensors1 and the
+     * sampling rate, which ShimConfig_readRam() takes as "this page holds a
+     * configuration": a power cut part-way through the save then leaves it
+     * blank, and the page loads the defaults rather than a half-blank
+     * configuration (the blocks not yet written read 0xFF with no error) */
+    for (j = QUAD_WORD_BYTE_SIZE; j < INFOMEM_CONFIG_SIZE; j += QUAD_WORD_BYTE_SIZE)
     {
       status |= HAL_FLASH_Program(FLASH_TYPEPROGRAM_QUADWORD,
           INFOMEM_CONFIG_OFFSET + j, (uint32_t) (configBytePtr + j));
@@ -155,6 +160,15 @@ void InfoMem_update(uint8_t *configBytePtr, uint8_t *calibDumpPtr)
         *(uint32_t *) (test_infomem_wr + j));
   }
 #endif
+#endif
+
+#if defined(SHIMMER3R)
+  /* DEV-699: the configuration's first block, last of all (above) */
+  if (configBytePtr != 0)
+  {
+    status |= HAL_FLASH_Program(FLASH_TYPEPROGRAM_QUADWORD,
+        INFOMEM_CONFIG_OFFSET, (uint32_t) configBytePtr);
+  }
 #endif
 
   //Lock the flash memory after writing
