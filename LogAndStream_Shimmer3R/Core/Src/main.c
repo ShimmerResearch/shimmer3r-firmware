@@ -435,9 +435,13 @@ static uint32_t Lse_bringUp(void)
    * kept across this reset, so its start count still counts */
   uint32_t handoffSaved[FWU_HANDOFF_WORDS];
   FwUpdate_saveHandoff(handoffSaved);
+  /* and DEV-1824's count of advertising reboots (RTC_BT_REBOOTS_REG), so its
+   * limit still holds on a unit that comes this way at every start */
+  uint32_t btRebootsSaved = TAMP->BKP18R;
   __HAL_RCC_BACKUPRESET_FORCE();
   __HAL_RCC_BACKUPRESET_RELEASE();
   FwUpdate_restoreHandoff(handoffSaved);
+  TAMP->BKP18R = btRebootsSaved;
   level = Lse_startAtMediumHigh();
   if (level != 0xFFFFFFFFU)
   {
@@ -570,6 +574,10 @@ int main(void)
     /* DEV-1164: arm the delayed MCU reboot after a BT module restart, in task
      * context (the BT UART interrupt only records it). */
     BT_serviceModuleRestart();
+
+    /* DEV-1824: start advertising once the IF820 is past the moment after its
+     * boot at which it drops a BLE link */
+    BT_serviceDeferredAdvStart();
 
     /* DEV-99: one block of audio ahead of every task, only if the capture
      * ring has passed half full and not yet overrun (TASK_AUDIO itself is the

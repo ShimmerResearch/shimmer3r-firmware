@@ -185,6 +185,8 @@ void HAL_RTC_MspInit(RTC_HandleTypeDef *rtcHandle)
      * kept across it, so its start count still counts */
     uint32_t handoffSaved[FWU_HANDOFF_WORDS];
     FwUpdate_saveHandoff(handoffSaved);
+    /* and DEV-1824's count of advertising reboots (RTC_BT_REBOOTS_REG) */
+    uint32_t btRebootsSaved = TAMP->BKP18R;
     /* USER CODE END RTC_MspInit 0 */
 
     /** Initializes the peripherals clock
@@ -212,6 +214,10 @@ void HAL_RTC_MspInit(RTC_HandleTypeDef *rtcHandle)
     HAL_NVIC_EnableIRQ(RTC_IRQn);
     /* USER CODE BEGIN RTC_MspInit 1 */
     FwUpdate_restoreHandoff(handoffSaved);
+    if (TAMP->BKP18R == 0U)
+    {
+      TAMP->BKP18R = btRebootsSaved; /* cleared by a backup-domain reset */
+    }
     /* USER CODE END RTC_MspInit 1 */
   }
 }
@@ -894,6 +900,18 @@ void RTC_stopSdSyncAlarm(void)
 uint8_t RTC_isRwcTimeSet(void)
 {
   return HAL_RTCEx_BKUPRead(&hrtc, RTC_STATUS_REG) == RTC_STATUS_TIME_OK;
+}
+
+/* DEV-1824: kept in a backup register because it has to outlast the reboots it
+ * counts. A loss of power clears it. */
+uint32_t RTC_getBtRebootCount(void)
+{
+  return HAL_RTCEx_BKUPRead(&hrtc, RTC_BT_REBOOTS_REG);
+}
+
+void RTC_setBtRebootCount(uint32_t count)
+{
+  HAL_RTCEx_BKUPWrite(&hrtc, RTC_BT_REBOOTS_REG, count);
 }
 
 /* USER CODE END 1 */
