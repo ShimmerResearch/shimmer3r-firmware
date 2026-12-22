@@ -21,12 +21,12 @@
 #include "stm32u5xx_hal.h"
 #include "stm32u5xx_it.h"
 
-#define FLASH_BANK2_ADDR   0x08200000UL
-#define VECTOR_WORDS       148U /* g_pfnVectors in startup_stm32u5a5vjtxq.s */
-#define VECTOR_HARDFAULT   3U
-#define VECTOR_BUSFAULT    5U
+#define FLASH_BANK2_ADDR  0x08200000UL
+#define VECTOR_WORDS      148U /* g_pfnVectors in startup_stm32u5a5vjtxq.s */
+#define VECTOR_HARDFAULT  3U
+#define VECTOR_BUSFAULT   5U
 /* the USB drive counts as in use for this long after its last read or write */
-#define HOST_CARD_QUIET_MS 10000U
+#define HOST_CARD_QUIET_S 10U
 
 _Static_assert(FWU_HANDOFF_ADDR == TAMP_BASE + offsetof(TAMP_TypeDef, BKP24R),
     "hand-off block must start at TAMP_BKP24R");
@@ -46,7 +46,9 @@ static bool icacheStale;
  * a restart would not help, so the firmware does not restart again for it */
 static bool compactionOutstanding;
 static uint32_t ramVectors[VECTOR_WORDS] __attribute__((aligned(1024)));
-static volatile uint32_t lastHostCardAccessMs;
+/* in Watchdog_secondsSinceStart() seconds (TIM6, which runs through the idle
+ * sleep; HAL_GetTick() stops in it once USB is unplugged) */
+static volatile uint32_t lastHostCardAccessS;
 static volatile bool hostCardAccessed;
 /* a planned reset asked for while ShimFwu_resetMustWait(): 0 none, 1 dropped
  * if sensing has started by the time it may run, 2 run whatever */
@@ -297,7 +299,7 @@ static bool compactionFailed(void)
   return compactionOutstanding;
 }
 
-/* The USB drive was read or written in the last HOST_CARD_QUIET_MS, a
+/* The USB drive was read or written in the last HOST_CARD_QUIET_S, a
  * Bluetooth file transfer is running, or the dock owns the card (its PC may be
  * writing it, which the MCU cannot see) */
 static bool hostUsingCard(void)
@@ -306,7 +308,8 @@ static bool hostUsingCard(void)
   {
     return true;
   }
-  return hostCardAccessed && (HAL_GetTick() - lastHostCardAccessMs) < HOST_CARD_QUIET_MS;
+  return hostCardAccessed
+      && (Watchdog_secondsSinceStart() - lastHostCardAccessS) <= HOST_CARD_QUIET_S;
 }
 
 /* the boot stage compacts the records at the next reset */
@@ -447,7 +450,7 @@ void platform_resetPlannedWhenAllowed(bool dropIfSensing)
 
 void FwUpdate_noteHostCardAccess(void)
 {
-  lastHostCardAccessMs = HAL_GetTick();
+  lastHostCardAccessS = Watchdog_secondsSinceStart();
   hostCardAccessed = true;
 }
 
