@@ -318,6 +318,11 @@ static bool usbDriveIdle(void)
   return !USBX_IsInitialised() || UsbMsc_msSinceLastAccess() >= 10000U;
 }
 
+static bool dockHasCard(void)
+{
+  return shimmerStatus.sdOwner == SD_OWNER_DOCK;
+}
+
 static const fwu_session_platform_t platform = {
   &flashOps,
   isSensing,
@@ -329,6 +334,7 @@ static const fwu_session_platform_t platform = {
   keepRecord,
   restartForRecords,
   usbDriveIdle,
+  dockHasCard,
 };
 
 /* ---- public ------------------------------------------------------------------ */
