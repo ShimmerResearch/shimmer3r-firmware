@@ -92,6 +92,15 @@ VOID USBD_CDC_ACM_Deactivate(VOID *cdc_acm_instance)
   UX_PARAMETER_NOT_USED(cdc_acm_instance);
   cdc_acm = UX_NULL;
   cdc_port_open = false;
+  /* DEV-699: a send left pending by USBX_CDC_ACM_Transmit()'s time limit
+   * points at a reply buffer that is reused; a replug starts clean */
+  usbx_cdc_tx_rx.tx_active = 0;
+  usbx_cdc_tx_rx.tx_pending = 0;
+  usbx_cdc_tx_rx.tx_scheduled = 0;
+  usbx_cdc_tx_rx.tx_count = 0;
+  usbx_cdc_tx_rx.tx_length = 0;
+  usbx_cdc_tx_rx.tx_buffer = NULL;
+  usbx_cdc_tx_rx.tx_engine_state = UX_STATE_RESET;
   /* USER CODE END USBD_CDC_ACM_Deactivate */
 
   return;

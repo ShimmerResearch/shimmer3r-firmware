@@ -139,6 +139,14 @@ void NMI_Handler(void)
     BootHw_flashReadError = true;
     return;
   }
+  /* ECCD already clear: the late or second NMI for an error a read has dealt
+   * with (readEnd() clears ECCD). The boot stage has no other NMI source (it
+   * runs on MSIS, with no clock security system), so a reset here would only
+   * meet the same torn word at every start. */
+  if ((FLASH->ECCR & FLASH_ECCR_ECCD_Msk) == 0U)
+  {
+    return;
+  }
   NVIC_SystemReset();
 }
 

@@ -38,7 +38,9 @@ _Static_assert(FWU_HANDOFF_ADDR + sizeof(fwu_handoff_t)
 extern uint32_t g_pfnVectors[];
 
 static volatile bool flashReadError;
-static volatile bool flashReading; /* set around the update's own reads */
+static volatile bool flashReading;  /* set around the update's own reads */
+static volatile bool flashReadDone; /* a flagged read has ended */
+static volatile uint32_t flashReadEndTick; /* when, by HAL_GetTick() */
 static bool icacheStale;
 /* the boot stage did not serve a compaction request made before this start:
  * a restart would not help, so the firmware does not restart again for it */
@@ -101,6 +103,8 @@ static bool flashRead(uint32_t addr, void *dst, uint32_t len)
     flashReadError = true;
   }
   flashReading = false;
+  flashReadEndTick = HAL_GetTick();
+  flashReadDone = true;
   if (flashReadError)
   {
     /* a line filled with what the failed read returned is not kept */
@@ -176,6 +180,14 @@ bool FwUpdate_handleFlashEccNmi(void)
   {
     clearFlashEcc();
     icacheStale = true;
+    return true;
+  }
+  /* the late or second NMI the U5 may raise for an error a flagged read has
+   * just dealt with: ECCD already clear, within a couple of ms of that read,
+   * and not the clock security system's (as option 1 does) */
+  if (flashReadDone && (eccr & FLASH_ECCR_ECCD) == 0U
+      && (RCC->CIFR & RCC_CIFR_CSSF) == 0U && HAL_GetTick() - flashReadEndTick <= 2U)
+  {
     return true;
   }
   return false;
@@ -453,8 +465,12 @@ void FwUpdate_onMainLoopPass(void)
     ShimFwu_sessionTick1s();
   }
 
-  /* a planned reset that had to wait (platform_resetPlannedWhenAllowed) */
-  if (deferredReset != 0U && !ShimFwu_resetMustWait() && !hostUsingCard())
+  /* a planned reset that had to wait (platform_resetPlannedWhenAllowed). It
+   * also waits while a Bluetooth host is connected: a host that reconnected
+   * while the reboot was held (after a reboot on disconnect, say) would
+   * otherwise lose its new link to it. */
+  if (deferredReset != 0U && !ShimFwu_resetMustWait() && !hostUsingCard()
+      && !shimmerStatus.btConnected)
   {
     uint8_t how = deferredReset;
 
