@@ -278,19 +278,12 @@ static void keepRecord(uint32_t pendingRecord)
 }
 
 /* After a record would not write, with no session open, nothing sensing and
- * the USB drive idle: restart, so the boot stage compacts the records without
- * a power cycle,
- * which may clear the hand-off block. Not if a compaction asked for before
- * this start was not done: the boot stage could not, and restarting again
- * would only loop. */
+ * the USB drive idle (the session checks all three): restart, so the boot stage
+ * compacts the records without a power cycle, which may clear the hand-off
+ * block. Not if a compaction asked for before this start was not done: the boot
+ * stage could not, and restarting again would only loop. */
 static void restartForRecords(void)
 {
-  /* nor while the host is using the USB drive: a restart would cut its write.
-   * Wait until it has been idle for 10 s */
-  if (USBX_IsInitialised() && UsbMsc_msSinceLastAccess() < 10000U)
-  {
-    return;
-  }
   if (!compactionOutstanding)
   {
     NVIC_SystemReset();
@@ -312,6 +305,12 @@ static void requestCompaction(void)
   ShimFwu_handoffSeal(h);
 }
 
+/* No USB, or the host has left the drive alone for 10 s */
+static bool usbDriveIdle(void)
+{
+  return !USBX_IsInitialised() || UsbMsc_msSinceLastAccess() >= 10000U;
+}
+
 static const fwu_session_platform_t platform = {
   &flashOps,
   isSensing,
@@ -322,6 +321,7 @@ static const fwu_session_platform_t platform = {
   requestCompaction,
   keepRecord,
   restartForRecords,
+  usbDriveIdle,
 };
 
 /* ---- public ------------------------------------------------------------------ */

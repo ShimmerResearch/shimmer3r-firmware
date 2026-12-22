@@ -224,13 +224,19 @@ static void jumpTo(uint32_t vectorTable)
   }
 }
 
-static void startSlot(fwu_slot_t slot) __attribute__((noreturn));
+static void startSlot(fwu_slot_t slot, uint32_t lastStarted) __attribute__((noreturn));
 
-static void startSlot(fwu_slot_t slot)
+/* lastStarted goes in the word that tells the next start what this one was
+ * (FWU_STARTED_TRIAL | slot for a trial). Written after the count is raised
+ * and before the seal: a reset between any two of these writes then leaves
+ * either a count above 0 or a block that fails its check, never a trial
+ * marker with a count of 0, which would confirm an image that never ran. */
+static void startSlot(fwu_slot_t slot, uint32_t lastStarted)
 {
   volatile fwu_handoff_t *h = FWU_HANDOFF;
 
   h->failedStarts++;
+  h->stBootloaderEntered = lastStarted;
   ShimFwu_handoffSeal(h);
   BootHw_startWatchdog();
   jumpTo(ShimFwu_slotAddr(slot));
@@ -361,9 +367,8 @@ static void boot_main(void)
       h->failedStarts = 0U;
     }
     /* and the next start learns whether a trial start reached the healthy
-     * point */
-    h->stBootloaderEntered
-        = (d.action == FWU_BOOT_START_TRIAL) ? (FWU_STARTED_TRIAL | d.slot) : 0U;
-    startSlot(d.slot);
+     * point (the marker is written inside startSlot, after the count) */
+    startSlot(d.slot,
+        (d.action == FWU_BOOT_START_TRIAL) ? (FWU_STARTED_TRIAL | d.slot) : 0U);
   }
 }
