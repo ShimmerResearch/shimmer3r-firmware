@@ -1079,9 +1079,14 @@ void platform_reset(void)
 
 /* DEV-699: the shared code brackets long task steps (the factory test) with
  * these, so the watchdog is fed while they run (iwdg.c) */
+/* Fed for 300 s at most, so a step that never returns (a report waiting on a
+ * dropped link or a pulled cable) still resets the unit. A normal run is well
+ * under that: the LED test is 17 steps of 2 s (34 s), every other wait in
+ * hal_FactoryTest.c is bounded and short, and the SD card's set-up has its
+ * own 90 s limit inside this one. */
 void platform_watchdogLongOperationBegin(void)
 {
-  Watchdog_longOperationBegin();
+  Watchdog_longOperationBeginFor(300U);
 }
 
 void platform_watchdogLongOperationEnd(void)

@@ -284,6 +284,13 @@ static void keepRecord(uint32_t pendingRecord)
  * stage could not, and restarting again would only loop. */
 static void restartForRecords(void)
 {
+  /* nor while the dock has the card: start-up would take it back from a PC
+   * writing it through the dock. A Bluetooth SD file transfer is not waited
+   * for: the restart ends it, as a disconnect does */
+  if (shimmerStatus.sdOwner == SD_OWNER_DOCK)
+  {
+    return;
+  }
   if (!compactionOutstanding)
   {
     NVIC_SystemReset();

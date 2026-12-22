@@ -23,6 +23,7 @@
 /* USER CODE BEGIN 0 */
 #include "bsp_driver_sd.h"
 #include "gpio.h"
+#include "iwdg.h"
 #include "sd_diskio.h"
 #include "stdio.h"
 #include "ux_device_msc.h"
@@ -250,6 +251,9 @@ uint8_t BSP_SD_Init(void)
   {
     return MSD_ERROR_SD_NOT_PRESENT;
   }
+  /* DEV-699: the identification can retry for tens of seconds, as in
+   * Board_sd2Mcu(): fed for 90 s at most */
+  Watchdog_longOperationBeginFor(90U);
   sd_state = HAL_SD_Init(&hsd1);
   if (sd_state == MSD_OK)
   {
@@ -262,6 +266,7 @@ uint8_t BSP_SD_Init(void)
       (void) SD_enterHighSpeed();
     }
   }
+  Watchdog_longOperationEnd();
 
   return sd_state;
 }

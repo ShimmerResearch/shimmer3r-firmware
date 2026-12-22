@@ -521,9 +521,10 @@ void BT_rebootAfterModuleRestart(void)
            "unusable until the sensor restarts\r\n");
     return;
   }
-  /* A module that restarts whenever its radio starts would otherwise have the
-   * MCU reboot for ever */
-  if (btModuleRestartInAdvStart && !BT_countAdvStartReboot())
+  /* A module that restarts whenever its radio starts, or before advertising
+   * has begun, would otherwise have the MCU reboot for ever. Every such reboot
+   * counts: the count is cleared once advertising has started (DEV-699). */
+  if (!BT_countAdvStartReboot())
   {
     return;
   }

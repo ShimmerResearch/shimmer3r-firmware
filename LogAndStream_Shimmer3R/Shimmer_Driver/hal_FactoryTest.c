@@ -1368,13 +1368,17 @@ void ShimFactoryTest_sendReportImpl(const char *str, factory_test_target_t facto
     }
     break;
   case PRINT_TO_BT_UART:
+  {
     ShimBt_writeToTxBufAndSend((uint8_t *) str, strlen(str), SHIMMER_CMD);
-    //wait for msg to finish transmitting
-    while (ShimBt_getUsedSpaceInBtTxBuf() > 0)
+    //wait for msg to finish transmitting, while the link is up, for 5 s at most
+    uint32_t startMs = HAL_GetTick();
+    while (ShimBt_getUsedSpaceInBtTxBuf() > 0 && shimmerStatus.btConnected
+        && (HAL_GetTick() - startMs) < 5000U)
     {
       HAL_Delay(100);
     }
     break;
+  }
   default:
     break;
   }
