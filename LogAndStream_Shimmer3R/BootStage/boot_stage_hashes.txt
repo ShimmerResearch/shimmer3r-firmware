@@ -8,4 +8,4 @@
 # need not match.
 #
 # version  sha256 of the boot stage block (0x08000000 up to its end)
-1 aac8738cd7479597d457178c73b5d1249acc3fe5db0f146b4083282c0222a736
+1 82128450df199cf4c9e90f2d7664259d94da5a359dca2cbb58f11d78fd70a5ba
