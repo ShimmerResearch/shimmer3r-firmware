@@ -285,11 +285,12 @@ static bool compactionFailed(void)
   return compactionOutstanding;
 }
 
-/* The USB drive was read or written in the last HOST_CARD_QUIET_MS, or a
- * Bluetooth file transfer is running */
+/* The USB drive was read or written in the last HOST_CARD_QUIET_MS, a
+ * Bluetooth file transfer is running, or the dock owns the card (its PC may be
+ * writing it, which the MCU cannot see) */
 static bool hostUsingCard(void)
 {
-  if (ShimSdFileTransfer_isActive())
+  if (ShimSdFileTransfer_isActive() || shimmerStatus.sdOwner == SD_OWNER_DOCK)
   {
     return true;
   }

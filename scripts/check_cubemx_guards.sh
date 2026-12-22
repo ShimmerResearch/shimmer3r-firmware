@@ -110,6 +110,7 @@ require      "$B/Core/Src/iwdg.c"    "WATCHDOG_LONG_OP_MAX_S"       "DEV-699 a h
 require      "$B/Core/Src/main.c"    "btRebootsSaved = TAMP->BKP18R" "DEV-699 the BT reboot count survives the LSE recovery's backup-domain reset"
 require      "$B/Core/Src/rtc.c"     "TAMP->BKP18R = btRebootsSaved" "DEV-699 the BT reboot count survives an RTC clock change"
 require      "$B/USBX/App/ux_device_msc.c" "FwUpdate_noteHostCardAccess()" "DEV-699 the firmware's own restarts wait while a host uses the drive"
+require      "$B/Core/Src/sdmmc.c"   "Watchdog_longOperationBegin();" "DEV-699 the card's second power-up (first file access) is bracketed for the watchdog"
 require      "$B/USBX/App/ux_device_cdc_acm.c" "CDC_TX_WAIT_MS"   "DEV-699 a CDC send that the host never reads cannot hold the main loop past the watchdog"
 require      "$B/Core/Src/sdmmc.c"   "hsd1.Instance = NULL"          "hot-swap tolerance, no Error_Handler() on SD init"
 require      "$B/Core/Src/sdmmc.c"   "hsd1.Init.ClockDiv = 1;"       "DEV-1390 24 MHz while the card is in Default Speed (25 MHz max)"

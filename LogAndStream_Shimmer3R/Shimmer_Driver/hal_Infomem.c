@@ -103,7 +103,12 @@ void InfoMem_update(uint8_t *configBytePtr, uint8_t *calibDumpPtr)
   if (configBytePtr != 0)
   {
 #if defined(SHIMMER3R)
-    for (j = 0; j < INFOMEM_CONFIG_SIZE; j += QUAD_WORD_BYTE_SIZE)
+    /* DEV-699: block 0 (the sampling rate and the sensors byte, which
+     * ShimConfig_readRam() checks) is programmed last, after the calibration
+     * below. A power cut part way through then leaves it erased, so the page
+     * reads as never written and the defaults load, instead of a half-written
+     * configuration with the later blocks still 0xFF (Bluetooth off). */
+    for (j = QUAD_WORD_BYTE_SIZE; j < INFOMEM_CONFIG_SIZE; j += QUAD_WORD_BYTE_SIZE)
     {
       status |= HAL_FLASH_Program(FLASH_TYPEPROGRAM_QUADWORD,
           INFOMEM_CONFIG_OFFSET + j, (uint32_t) (configBytePtr + j));
@@ -139,6 +144,15 @@ void InfoMem_update(uint8_t *configBytePtr, uint8_t *calibDumpPtr)
     }
 #endif
   }
+
+#if defined(SHIMMER3R)
+  /* the configuration's block 0, last: it marks a save that finished */
+  if (configBytePtr != 0)
+  {
+    status |= HAL_FLASH_Program(FLASH_TYPEPROGRAM_QUADWORD,
+        INFOMEM_CONFIG_OFFSET, (uint32_t) configBytePtr);
+  }
+#endif
 
 #if HAL_TEST_INFOMEM
 #if defined(SHIMMER3R)

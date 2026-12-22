@@ -23,6 +23,7 @@
 /* USER CODE BEGIN 0 */
 #include "bsp_driver_sd.h"
 #include "gpio.h"
+#include "iwdg.h"
 #include "sd_diskio.h"
 #include "stdio.h"
 #include "ux_device_msc.h"
@@ -250,7 +251,12 @@ uint8_t BSP_SD_Init(void)
   {
     return MSD_ERROR_SD_NOT_PRESENT;
   }
+  /* DEV-699: the card is identified again here, at the first file access,
+   * and the HAL's power-up can retry for tens of seconds with a card that
+   * never finishes it: bracketed for the watchdog as in Board_sd2Mcu() */
+  Watchdog_longOperationBegin();
   sd_state = HAL_SD_Init(&hsd1);
+  Watchdog_longOperationEnd();
   if (sd_state == MSD_OK)
   {
     if (HAL_SD_ConfigWideBusOperation(&hsd1, SDMMC_BUS_WIDE_4B) != HAL_OK)
