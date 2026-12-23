@@ -1161,6 +1161,40 @@ void manageReadBatt(uint8_t isBlockingRead)
   }
 }
 
+#if defined(SHIMMER3R)
+/* One battery conversion, returned as raw 12-bit ADC counts (half the battery
+ * voltage, against the 3.0V sense rail). Unlike manageReadBatt() it leaves
+ * batteryStatus alone, so it can be called repeatedly: each update made there
+ * while undocked with a low battery counts towards the critical-battery cutoff.
+ * The caller must already have the sensing power on. */
+HAL_StatusTypeDef readBattCountsBlocking(uint16_t *adcBattVal)
+{
+  if (!hadcBattPtr)
+  {
+    return HAL_ERROR;
+  }
+  //Don't start a new measurement if one is already underway
+  if (hadcBattPtr->Instance != NULL && hadcBattPtr->State != HAL_ADC_STATE_RESET)
+  {
+    return HAL_BUSY;
+  }
+
+  MX_ADC2_Init();
+  HAL_StatusTypeDef status = HAL_ADC_Start(hadcBattPtr);
+  if (status == HAL_OK)
+  {
+    status = HAL_ADC_PollForConversion(hadcBattPtr, 100);
+  }
+  if (status == HAL_OK)
+  {
+    *adcBattVal = HAL_ADC_GetValue(hadcBattPtr);
+  }
+  HAL_ADC_Stop(hadcBattPtr);
+  HAL_ADC_DeInit(hadcBattPtr);
+  return status;
+}
+#endif
+
 //void HAL_ADC_ErrorCallback(ADC_HandleTypeDef *hadc)
 //{
 //   if (hadc->Instance == ADC1) {
