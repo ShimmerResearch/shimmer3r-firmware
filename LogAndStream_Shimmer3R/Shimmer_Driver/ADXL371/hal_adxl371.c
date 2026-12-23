@@ -79,9 +79,12 @@ self_test_result_t adxl371_self_test(void)
   }
 
   /*1. Ensure that the low-pass activity filter is enabled. */
-  /* Low-pass filter enabled by default. High-pass gets automatically disabled
-   * for self-test operation */
+  /* Low-pass filter enabled by default. High-pass is too, and the chip disables
+   * it when the self-test starts. A sensor that didn't move would then step from
+   * 0 to its true offset, and a large offset could pass as movement. Disable it
+   * here instead, so that the step is over before the first sample (DEV-1870). */
   adxl371_reset(&adxl371);
+  adxl371_set_filter_hpf_mode(&adxl371, ADXL371_HPF_DISABLE);
 
   /*2. Place the device in measurement mode. */
   adxl371_set_odr(&adxl371, ADXL371_ODR_320HZ);
