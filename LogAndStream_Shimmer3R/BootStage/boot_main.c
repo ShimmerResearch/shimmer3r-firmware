@@ -244,6 +244,10 @@ static void startSlot(fwu_slot_t slot, uint32_t lastStarted)
 
 static void enterStBootloader(void) __attribute__((noreturn));
 
+/* The hand-off writes here and the reads at the top of boot_main() are copied
+ * step for step by log-and-stream-common's Test/host/test_fwu_model.c, the
+ * fault simulator: change them together. */
+
 static void enterStBootloader(void)
 {
   volatile fwu_handoff_t *h = FWU_HANDOFF;
@@ -295,6 +299,9 @@ static void boot_main(void)
 
   BootHw_init();
 
+  /* these hand-off reads, and enterStBootloader()'s writes, are copied by
+   * Test/host/test_fwu_model.c in log-and-stream-common: change them
+   * together */
   if (!ShimFwu_handoffValid(h))
   {
     h->bootloaderRequest = 0U;
