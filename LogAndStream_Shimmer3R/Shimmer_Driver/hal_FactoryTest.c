@@ -1193,6 +1193,11 @@ void SPI_test(void)
     self_test_result = adxl371_self_test();
     print_chip_test_result("S3R_TEST_0018", "ADXL371", self_test_result,
         TEST_THRESHOLD_DEG_IMU_TEMPERATURE_INVALID);
+    if (adxl371_get_self_test_fail_reason() != NULL)
+    {
+      sprintf(buffer, " - ADXL371 self-test: %s\r\n", adxl371_get_self_test_fail_reason());
+      ShimFactoryTest_sendReport(buffer);
+    }
     if (self_test_result)
     {
       shimmerStatus.testResult |= S3R_TEST_0018;
