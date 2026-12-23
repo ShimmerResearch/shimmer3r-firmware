@@ -432,15 +432,21 @@ void platform_resetPlannedWhenAllowed(bool dropIfSensing)
 {
   if (!ShimFwu_resetMustWait() && !hostUsingCard())
   {
-    if (!(dropIfSensing && shimmerStatus.sensing))
+    if (!shimmerStatus.sensing)
     {
       FwUpdate_plannedReset();
     }
-    return;
+    if (dropIfSensing)
+    {
+      return; /* never cuts a recording: dropped */
+    }
+    /* a reset that must still run, asked for while sensing: it waits for the
+     * recording to end, as below, never cuts it */
   }
-  /* an update session is open, a trial is not yet healthy, or a host is using
-   * the card: the reset waits, and FwUpdate_onMainLoopPass() runs it once it
-   * may. A reset that must not cut a recording keeps that condition. */
+  /* an update session is open, a trial is not yet healthy, a host is using
+   * the card, or (a reset that must still run) a recording is on: the reset
+   * waits, and FwUpdate_onMainLoopPass() runs it once it may. One that is
+   * dropped while sensing keeps that condition. */
   if (deferredReset != 2U)
   {
     deferredReset = dropIfSensing ? 1U : 2U;
@@ -471,9 +477,12 @@ void FwUpdate_onMainLoopPass(void)
   /* a planned reset that had to wait (platform_resetPlannedWhenAllowed). It
    * also waits while a Bluetooth host is connected: a host that reconnected
    * while the reboot was held (after a reboot on disconnect, say) would
-   * otherwise lose its new link to it. */
+   * otherwise lose its new link to it. One that must still run (kind 2, the
+   * reboot when advertising will not start) waits while a recording is on and
+   * runs when it ends; one that must not cut a recording (kind 1) is dropped
+   * if one has started. */
   if (deferredReset != 0U && !ShimFwu_resetMustWait() && !hostUsingCard()
-      && !shimmerStatus.btConnected)
+      && !shimmerStatus.btConnected && !(deferredReset == 2U && shimmerStatus.sensing))
   {
     uint8_t how = deferredReset;
 
