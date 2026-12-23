@@ -25,6 +25,7 @@
 #include "bsp_driver_sd.h"
 #include "dcache.h"
 #include "hal_Board.h"
+#include "hal_FwUpdate.h"
 #include "sdmmc.h"
 /* USER CODE END Includes */
 
@@ -61,6 +62,15 @@ extern DCACHE_HandleTypeDef hdcache1;
  * pure dead time. On cheap class-10 cards this is a ~2-3x MSC write
  * throughput improvement. */
 static volatile bool sd_card_may_be_programming = false;
+
+/* DEV-699: USB starts without an SD card, so the CDC port works for commands
+ * and firmware updates. The drive then answers every command that needs the
+ * card with "not ready, medium not present" (sense key 2, ASC 0x3A), as a
+ * card reader with an empty slot does, so the host shows no medium instead of
+ * retrying a drive that fails. */
+#define USBD_STORAGE_SENSE_NO_MEDIUM    \
+  UX_DEVICE_CLASS_STORAGE_SENSE_STATUS( \
+      UX_SLAVE_CLASS_STORAGE_SENSE_KEY_NOT_READY, 0x3AU, 0x00U)
 
 /* USER CODE END PV */
 
@@ -155,8 +165,12 @@ UINT USBD_STORAGE_Read(VOID *storage_instance,
   uint32_t timeout_ms = 2000;
   uint32_t total_length = number_blocks * 512; //SD_BLOCKSIZE is 512
 
+  /* DEV-699: the firmware's own restarts wait while a host uses the drive */
+  FwUpdate_noteHostCardAccess();
+
   if (hsd1.Instance == NULL)
   {
+    *media_status = USBD_STORAGE_SENSE_NO_MEDIUM;
     return UX_ERROR;
   }
 
@@ -226,8 +240,12 @@ UINT USBD_STORAGE_Write(VOID *storage_instance,
   uint32_t timeout_ms = 2000; //Set an appropriate timeout value
   uint32_t total_length = number_blocks * 512;
 
+  /* DEV-699: the firmware's own restarts wait while a host uses the drive */
+  FwUpdate_noteHostCardAccess();
+
   if (hsd1.Instance == NULL)
   {
+    *media_status = USBD_STORAGE_SENSE_NO_MEDIUM;
     return UX_ERROR;
   }
 
@@ -294,6 +312,7 @@ UINT USBD_STORAGE_Flush(VOID *storage_instance, ULONG lun, ULONG number_blocks, 
   /* USER CODE BEGIN USBD_STORAGE_Flush */
   if (hsd1.Instance == NULL)
   {
+    *media_status = USBD_STORAGE_SENSE_NO_MEDIUM;
     return UX_ERROR;
   }
 
@@ -328,10 +347,10 @@ UINT USBD_STORAGE_Status(VOID *storage_instance, ULONG lun, ULONG media_id, ULON
   UX_PARAMETER_NOT_USED(storage_instance);
   UX_PARAMETER_NOT_USED(lun);
   UX_PARAMETER_NOT_USED(media_id);
-  UX_PARAMETER_NOT_USED(media_status);
 
   if (hsd1.Instance == NULL)
   {
+    *media_status = USBD_STORAGE_SENSE_NO_MEDIUM;
     return UX_ERROR;
   }
 
@@ -358,10 +377,15 @@ UINT USBD_STORAGE_Status(VOID *storage_instance, ULONG lun, ULONG media_id, ULON
    *     surface a transient error.
    *
    * So report READY unconditionally whenever the peripheral is
-   * initialised.  The previous implementation's use of
-   * HAL_SD_GetCardState + a may_be_programming hint is moved out; the
-   * real PROG-state wait already happens at the head of Read/Write/
-   * Flush via USBD_STORAGE_WaitCardReady, which is where it belongs. */
+   * initialised, and no medium (above) when it is not.  The previous
+   * implementation's use of HAL_SD_GetCardState + a may_be_programming
+   * hint is moved out; the real PROG-state wait already happens at the
+   * head of Read/Write/Flush via USBD_STORAGE_WaitCardReady, which is
+   * where it belongs.
+   *
+   * media_status is cleared on success: USBX copies it into the sense data
+   * the host reads next, and it was left unset before. */
+  *media_status = 0U;
   status = UX_SUCCESS;
 
   /* USER CODE END USBD_STORAGE_Status */

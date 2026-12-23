@@ -27,6 +27,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "ff_gen_drv.h"
 #include "sd_diskio.h"
+#include "iwdg.h"
 
 #include <string.h>
 
@@ -168,6 +169,7 @@ static int SD_CheckStatusWithTimeout(uint32_t timeout)
   /* block until SDIO IP is ready again or a timeout occur */
   while(HAL_GetTick() - timer < timeout)
   {
+    petWatchdog(); /* DEV-699: the wait can outlast the watchdog */
     if (HAL_SD_SharedGetCardState(OWNER_FATFS) == SD_TRANSFER_OK)
     {
       return 0;
@@ -272,6 +274,7 @@ DRESULT SD_read(BYTE lun, BYTE *buff, DWORD sector, UINT count)
       timeout = HAL_GetTick();
       while((ReadStatus == 0) && ((HAL_GetTick() - timeout) < SD_TIMEOUT))
       {
+        petWatchdog(); /* DEV-699 */
       }
       /* in case of a timeout return error */
       if (ReadStatus == 0)
@@ -285,6 +288,7 @@ DRESULT SD_read(BYTE lun, BYTE *buff, DWORD sector, UINT count)
 
         while((HAL_GetTick() - timeout) < SD_TIMEOUT)
         {
+          petWatchdog(); /* DEV-699 */
           if (HAL_SD_SharedGetCardState(OWNER_FATFS) == SD_TRANSFER_OK)
           {
             res = RES_OK;
@@ -320,6 +324,7 @@ DRESULT SD_read(BYTE lun, BYTE *buff, DWORD sector, UINT count)
           timeout = HAL_GetTick();
           while((ReadStatus == 0) && ((HAL_GetTick() - timeout) < SD_TIMEOUT))
           {
+            petWatchdog(); /* DEV-699 */
           }
           if (ReadStatus == 0)
           {
@@ -426,6 +431,7 @@ DRESULT SD_write(BYTE lun, const BYTE *buff, DWORD sector, UINT count)
       timeout = HAL_GetTick();
       while((WriteStatus == 0) && ((HAL_GetTick() - timeout) < SD_TIMEOUT))
       {
+        petWatchdog(); /* DEV-699 */
       }
       /* in case of a timeout return error */
       if (WriteStatus == 0)
@@ -439,6 +445,7 @@ DRESULT SD_write(BYTE lun, const BYTE *buff, DWORD sector, UINT count)
 
         while((HAL_GetTick() - timeout) < SD_TIMEOUT)
         {
+          petWatchdog(); /* DEV-699 */
           if (HAL_SD_SharedGetCardState(OWNER_FATFS) == SD_TRANSFER_OK)
           {
             res = RES_OK;
@@ -474,6 +481,7 @@ DRESULT SD_write(BYTE lun, const BYTE *buff, DWORD sector, UINT count)
           timeout = HAL_GetTick();
           while((WriteStatus == 0) && ((HAL_GetTick() - timeout) < SD_TIMEOUT))
           {
+            petWatchdog(); /* DEV-699 */
           }
           if (WriteStatus == 0)
           {

@@ -142,6 +142,10 @@ yes      IROM1    0x8008000   0xf8000
 
 void InfoMem_update(uint8_t *configBytePtr, uint8_t *calibDumpPtr);
 
+/* InfoMem_read() and InfoMem_readCalib(): 0 read, 1 out of range,
+ * INFOMEM_READ_ERROR a word failed the flash error check (DEV-699); the buffer
+ * then reads as blank (0xFF) */
+#define INFOMEM_READ_ERROR 2U
 uint8_t InfoMem_read(uint16_t addr, uint8_t *buf, uint16_t size);
 
 uint8_t InfoMem_readCalib(uint8_t *buf, uint16_t addr, uint16_t size);

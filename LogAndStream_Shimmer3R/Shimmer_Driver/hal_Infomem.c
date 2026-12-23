@@ -43,6 +43,12 @@
 #include "hal_Infomem.h"
 #include "shimmer_definitions.h"
 
+#include <string.h>
+
+#if defined(SHIMMER3R)
+#include "hal_FwUpdate.h"
+#endif
+
 #if HAL_TEST_INFOMEM
 uint8_t test_infomem_wr[INFOMEM_CONFIG_SIZE];
 uint8_t test_infomem_rd[INFOMEM_CONFIG_SIZE];
@@ -97,7 +103,12 @@ void InfoMem_update(uint8_t *configBytePtr, uint8_t *calibDumpPtr)
   if (configBytePtr != 0)
   {
 #if defined(SHIMMER3R)
-    for (j = 0; j < INFOMEM_CONFIG_SIZE; j += QUAD_WORD_BYTE_SIZE)
+    /* DEV-699: block 0 (the sampling rate and the sensors byte, which
+     * ShimConfig_readRam() checks) is programmed last, after the calibration
+     * below. A power cut part way through then leaves it erased, so the page
+     * reads as never written and the defaults load, instead of a half-written
+     * configuration with the later blocks still 0xFF (Bluetooth off). */
+    for (j = QUAD_WORD_BYTE_SIZE; j < INFOMEM_CONFIG_SIZE; j += QUAD_WORD_BYTE_SIZE)
     {
       status |= HAL_FLASH_Program(FLASH_TYPEPROGRAM_QUADWORD,
           INFOMEM_CONFIG_OFFSET + j, (uint32_t) (configBytePtr + j));
@@ -133,6 +144,15 @@ void InfoMem_update(uint8_t *configBytePtr, uint8_t *calibDumpPtr)
     }
 #endif
   }
+
+#if defined(SHIMMER3R)
+  /* the configuration's block 0, last: it marks a save that finished */
+  if (configBytePtr != 0)
+  {
+    status |= HAL_FLASH_Program(FLASH_TYPEPROGRAM_QUADWORD,
+        INFOMEM_CONFIG_OFFSET, (uint32_t) configBytePtr);
+  }
+#endif
 
 #if HAL_TEST_INFOMEM
 #if defined(SHIMMER3R)
@@ -170,16 +190,34 @@ void InfoMem_update(uint8_t *configBytePtr, uint8_t *calibDumpPtr)
   }
 }
 
+/* DEV-699: infomem is erased and rewritten on every settings save, so a power
+ * cut there can leave words that fail the flash error check. Read through the
+ * update's flagged read: an error there reads as blank (all 0xFF) and is
+ * reported (INFOMEM_READ_ERROR), so the configuration falls back to its
+ * defaults (ShimConfig_readRam()) and the next save rewrites it, instead of a
+ * fault at every start.
+ * (reading 512 bytes takes 0x4ed clk cpu cycles) */
+static bool readInfomem(uint8_t *buf, uint32_t addr, uint16_t size)
+{
+#if defined(SHIMMER3R)
+  if (!FwUpdate_readFlash(addr, buf, size))
+  {
+    memset(buf, 0xFF, size);
+    return false;
+  }
+#else
+  memcpy(buf, (uint8_t *) addr, size);
+#endif
+  return true;
+}
+
 uint8_t InfoMem_read(uint16_t addr, uint8_t *buf, uint16_t size)
 {
   if (addr + size > INFOMEM_CONFIG_SIZE)
   {
     return 1;
   }
-  //reading 512 bytes takes 0x4ed clk cpu cycles
-  memcpy(buf, (uint8_t *) INFOMEM_CONFIG_OFFSET + addr, size);
-
-  return 0;
+  return readInfomem(buf, INFOMEM_CONFIG_OFFSET + addr, size) ? 0U : INFOMEM_READ_ERROR;
 }
 
 uint8_t InfoMem_readCalib(uint8_t *buf, uint16_t addr, uint16_t size)
@@ -188,8 +226,10 @@ uint8_t InfoMem_readCalib(uint8_t *buf, uint16_t addr, uint16_t size)
   {
     return 1;
   }
-  //reading 512 bytes takes 0x4ed clk cpu cycles
-  memcpy(buf, (uint8_t *) INFOMEM_CALIB_OFFSET + addr, size);
+  if (!readInfomem(buf, INFOMEM_CALIB_OFFSET + addr, size))
+  {
+    return INFOMEM_READ_ERROR;
+  }
 
   return 0;
 }
@@ -203,8 +243,7 @@ uint8_t InfoMem_readTest(uint8_t *buf, uint16_t addr, uint16_t size)
   {
     return 1;
   }
-  //reading 512 bytes takes 0x4ed clk cpu cycles
-  memcpy(buf, (uint8_t *) INFOMEM_TEST_OFFSET + addr, size);
+  readInfomem(buf, INFOMEM_TEST_OFFSET + addr, size);
 
   return 0;
 }

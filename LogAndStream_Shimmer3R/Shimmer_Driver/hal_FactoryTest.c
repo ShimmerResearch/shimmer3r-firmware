@@ -7,6 +7,7 @@
 
 #include "hal_FactoryTest.h"
 #include "hal_Audio.h"
+#include "iwdg.h"
 
 #include <inttypes.h>
 #include <string.h>
@@ -725,41 +726,44 @@ void led_test(void)
   ShimFactoryTest_sendReport("LED test (S3R_TEST_0027):\r\n");
 
 #if defined(SHIMMER3R)
+  /* DEV-699: this test stops the blink timer for about 20 s, and with it the
+   * watchdog feed of a long operation (iwdg.c). That reset every unit part way
+   * through the factory test in June 2025. Each delay feeds it instead. */
   stopLedBlinkTimer();
 
   Board_ledLwrSetColour(LED_RGB_ALL_OFF);
   Board_ledUprSetColour(LED_RGB_ALL_OFF);
   ShimFactoryTest_sendReport(" - All LEDs off\r\n");
-  HAL_Delay(DELAY_BETWEEN_LED_CHANGES_MS);
+  Watchdog_delayMs(DELAY_BETWEEN_LED_CHANGES_MS);
 
   ShimFactoryTest_sendReport(" - Lower Red LED on\r\n");
   Board_ledLwrSetColour(LED_RGB_RED);
-  HAL_Delay(DELAY_BETWEEN_LED_CHANGES_MS);
+  Watchdog_delayMs(DELAY_BETWEEN_LED_CHANGES_MS);
   ShimFactoryTest_sendReport(" - Lower Green LED on\r\n");
   Board_ledLwrSetColour(LED_RGB_GREEN);
-  HAL_Delay(DELAY_BETWEEN_LED_CHANGES_MS);
+  Watchdog_delayMs(DELAY_BETWEEN_LED_CHANGES_MS);
   ShimFactoryTest_sendReport(" - Lower Blue LED on\r\n");
   Board_ledLwrSetColour(LED_RGB_BLUE);
-  HAL_Delay(DELAY_BETWEEN_LED_CHANGES_MS);
+  Watchdog_delayMs(DELAY_BETWEEN_LED_CHANGES_MS);
   Board_ledLwrSetColour(LED_RGB_ALL_OFF);
 
   ShimFactoryTest_sendReport(" - Upper Red LED on\r\n");
   Board_ledUprSetColour(LED_RGB_RED);
-  HAL_Delay(DELAY_BETWEEN_LED_CHANGES_MS);
+  Watchdog_delayMs(DELAY_BETWEEN_LED_CHANGES_MS);
   ShimFactoryTest_sendReport(" - Upper Green LED on\r\n");
   Board_ledUprSetColour(LED_RGB_GREEN);
-  HAL_Delay(DELAY_BETWEEN_LED_CHANGES_MS);
+  Watchdog_delayMs(DELAY_BETWEEN_LED_CHANGES_MS);
   ShimFactoryTest_sendReport(" - Upper Blue LED on\r\n");
   Board_ledUprSetColour(LED_RGB_BLUE);
-  HAL_Delay(DELAY_BETWEEN_LED_CHANGES_MS);
+  Watchdog_delayMs(DELAY_BETWEEN_LED_CHANGES_MS);
   ShimFactoryTest_sendReport(" - All LEDs off\r\n");
   Board_ledUprSetColour(LED_RGB_ALL_OFF);
 
-  HAL_Delay(DELAY_BETWEEN_LED_CHANGES_MS);
+  Watchdog_delayMs(DELAY_BETWEEN_LED_CHANGES_MS);
   ShimFactoryTest_sendReport(" - All LEDs on\r\n");
   Board_ledLwrSetColour(LED_RGB_ALL_ON);
   Board_ledUprSetColour(LED_RGB_ALL_ON);
-  HAL_Delay(DELAY_BETWEEN_LED_CHANGES_MS);
+  Watchdog_delayMs(DELAY_BETWEEN_LED_CHANGES_MS);
   Board_ledLwrSetColour(LED_RGB_ALL_OFF);
   Board_ledUprSetColour(LED_RGB_ALL_OFF);
 
@@ -839,6 +843,13 @@ void sd_card_test(void)
   }
   else
   {
+    /* DEV-699: the card goes back to the link that owned it after the test.
+     * Board_sd2Mcu() makes the MCU the owner, and Board_sd2Pc() hands the
+     * card to the dock: with USB-C the owner, that left USB up with the
+     * owner MCU, so the USB-only commands (the firmware update, 0x0C)
+     * answered BAD_CMD until the next plug, dock or stream stop. */
+    uint8_t ownerBefore = shimmerStatus.sdOwner;
+
     if (shimmerStatus.docked)
     {
       Board_sd2Mcu();
@@ -858,10 +869,12 @@ void sd_card_test(void)
       shimmerStatus.testResult |= S3R_TEST_0013;
     }
 
-    if (shimmerStatus.docked)
+    if (shimmerStatus.docked && ownerBefore != SD_OWNER_USB)
     {
-      Board_sd2Pc();
+      Board_sd2Pc(); /* the dock's again */
     }
+    /* with USB the owner, the card stays with the MCU, as USB's drive needs */
+    shimmerStatus.sdOwner = ownerBefore;
   }
 }
 
@@ -1346,6 +1359,10 @@ void print_chip_test_result(const char *testId,
   ShimFactoryTest_sendReport(buffer);
 }
 
+/* the Bluetooth report gave up waiting on a line that never went: set while
+ * the radio still holds it */
+static bool factoryTestBtGivenUp;
+
 void ShimFactoryTest_sendReportImpl(const char *str, factory_test_target_t factoryTestTarget)
 {
   switch (factoryTestTarget)
@@ -1364,10 +1381,23 @@ void ShimFactoryTest_sendReportImpl(const char *str, factory_test_target_t facto
     }
     break;
   case PRINT_TO_BT_UART:
-    ShimBt_writeToTxBufAndSend((uint8_t *) str, strlen(str), SHIMMER_CMD);
-    //wait for msg to finish transmitting
-    while (ShimBt_getUsedSpaceInBtTxBuf() > 0)
+    /* After one line has waited 5 s without going, the radio is not taking
+     * them (a host that disconnected mid-test): the rest of the report is
+     * dropped rather than waited for line by line, which in a long test adds
+     * up past the watchdog's limit (DEV-699) */
+    if (factoryTestBtGivenUp && ShimBt_getUsedSpaceInBtTxBuf() > 0)
     {
+      break;
+    }
+    factoryTestBtGivenUp = false; /* the radio has taken it all since */
+    ShimBt_writeToTxBufAndSend((uint8_t *) str, strlen(str), SHIMMER_CMD);
+    for (uint32_t waitedMs = 0U; ShimBt_getUsedSpaceInBtTxBuf() > 0; waitedMs += 100U)
+    {
+      if (waitedMs >= 5000U)
+      {
+        factoryTestBtGivenUp = true;
+        break;
+      }
       HAL_Delay(100);
     }
     break;
