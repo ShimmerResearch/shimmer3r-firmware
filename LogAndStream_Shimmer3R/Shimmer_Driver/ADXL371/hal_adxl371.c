@@ -18,7 +18,18 @@
 #include "stm32u5xx.h"
 #include <stdio.h>
 
+/* The self-test takes about 200 ms (ADXL371 datasheet Rev. A, "Self Test",
+ * p.26); 264 ms was measured at the 320 Hz ODR used here. */
+#define SELF_TEST_TIMEOUT_MS  1000U
+/* Longest wait for one sample. One is due every 3.1 ms at 320 Hz. */
+#define DATA_READY_TIMEOUT_MS 50U
+/* Samples averaged at each end of the self-test: 50 ms at 320 Hz */
+#define SELF_TEST_AVG_SAMPLES 16U
+
 struct adxl371_dev adxl371;
+
+/* Why the last self-test failed, NULL if there is nothing to add to the result */
+static const char *selfTestFailReason = NULL;
 
 /* Private functions ---------------------------------------------------------*/
 
@@ -31,6 +42,7 @@ struct adxl371_dev adxl371;
 static int32_t
 platform_read_raw_data_dma(void *handle, uint8_t *txBufp, uint8_t *rxBufp, uint8_t len);
 static void platform_delay(uint32_t ms);
+static self_test_result_t adxl371_self_test_measure(void);
 
 void adxl371_driver_init(void)
 {
@@ -52,22 +64,16 @@ void adxl371_unselectDevice(void)
   HAL_GPIO_WritePin(CS_PORT, CS_PIN, GPIO_PIN_SET);
 }
 
+/* Procedure from the ADXL371 datasheet Rev. A, "Self Test Procedure", p.26-27 */
 self_test_result_t adxl371_self_test(void)
 {
-  /*Needs to contain >=200ms worth of data. @320Hz, 100 samples = 312ms */
-  struct adxl371_xyz_accel_data accel_data;
-  uint16_t self_test_data[100] = { 0 };
-  uint8_t self_test_index = 0;
-  uint8_t self_test_reg = 0;
-  uint16_t first_set_avg = 0;
-  uint16_t second_set_avg = 0;
-  uint8_t i;
-  self_test_result_t self_test_result = SELF_TEST_PASS;
+  self_test_result_t self_test_result;
+
+  selfTestFailReason = NULL;
 
   if (!isAdxl371Detected())
   {
-    self_test_result = SELF_TEST_FAIL_CHIP_DETECTION;
-    return self_test_result;
+    return SELF_TEST_FAIL_CHIP_DETECTION;
   }
 
   /*1. Ensure that the low-pass activity filter is enabled. */
@@ -84,52 +90,106 @@ self_test_result_t adxl371_self_test(void)
   /*462.5ms according to datasheet if FILTER_SETTLE = 0 */
   platform_delay(500);
 
+  self_test_result = adxl371_self_test_measure();
+
+  adxl371_set_op_mode(&adxl371, ADXL371_STANDBY);
+
+  return self_test_result;
+}
+
+/* Steps 4 to 8 of the self-test: start it, then compare the z-axis over its
+ * first and last 50 ms. Every wait here has a limit, so it can't use
+ * adxl371_get_accel_data(), which waits for DATA_RDY for ever. */
+static self_test_result_t adxl371_self_test_measure(void)
+{
+  uint8_t buf[6];
+  uint16_t z;
+  uint16_t lastSamples[SELF_TEST_AVG_SAMPLES] = { 0 };
+  uint32_t numSamples = 0;
+  uint32_t firstSetAvg = 0;
+  uint32_t lastSetAvg = 0;
+  uint8_t selfTestReg = 0;
+  uint8_t isRunning = 0;
+  uint32_t startTick;
+  uint32_t lastSampleTick;
+  uint32_t i;
+
   /*4. Start the self test by setting the ST bit in the SELF_TEST register
    * (Register 0x40). */
-  //platform_write(&adxl371, ADXL371_SELF_TEST, ADXL371_ST);
   adxl371_write_mask(&adxl371, ADXL371_SELF_TEST, ADXL371_SELF_TEST_START_MSK,
       ADXL371_SELF_TEST_START(1));
 
   /*5. Read the acceleration data from the z-axis (Register 0x0C and Register
    * 0x0D) and store the data until the self test completes (ST_DONE goes high). */
-
+  startTick = HAL_GetTick();
+  lastSampleTick = startTick;
   while (1)
   {
-    adxl371_get_accel_data(&adxl371, &accel_data);
-    self_test_data[self_test_index++] = accel_data.z;
+    if ((HAL_GetTick() - startTick) >= SELF_TEST_TIMEOUT_MS)
+    {
+      selfTestFailReason = isRunning ? "started but did not finish" : "did not start";
+      return SELF_TEST_FAIL_SIGNAL_ISSUE;
+    }
 
-    adxl371_spi_reg_read(&adxl371, ADXL371_SELF_TEST, &self_test_reg);
-    if (self_test_reg & ADXL371_ST_DONE)
+    if (adxl371_is_data_rdy() <= 0)
+    {
+      if ((HAL_GetTick() - lastSampleTick) >= DATA_READY_TIMEOUT_MS)
+      {
+        selfTestFailReason = "no new sample (DATA_RDY stayed low)";
+        return SELF_TEST_FAIL_DRDY_ISSUE;
+      }
+      continue;
+    }
+    lastSampleTick = HAL_GetTick();
+
+    adxl371_spi_reg_read_multiple(&adxl371, ADXL371_X_DATA_H, buf, sizeof(buf));
+    z = (buf[4] << 4) | (buf[5] >> 4);
+    if (numSamples < SELF_TEST_AVG_SAMPLES)
+    {
+      firstSetAvg += z;
+    }
+    lastSamples[numSamples % SELF_TEST_AVG_SAMPLES] = z;
+    numSamples++;
+
+    /* ST_DONE can still read 1 from an earlier self-test, even after a reset,
+     * and took up to 77 us to clear once ST was written (both measured). The
+     * test has finished only when ST_DONE goes from 0 to 1 (DEV-1869). */
+    adxl371_spi_reg_read(&adxl371, ADXL371_SELF_TEST, &selfTestReg);
+    if (!(selfTestReg & ADXL371_ST_DONE))
+    {
+      isRunning = 1;
+    }
+    else if (isRunning)
     {
       break;
     }
   }
 
-  /*6. Average the first 50 ms of data right after ST is set. */
-  //50ms = 16 samples at 320 Hz
-  for (i = 0; i < 16; i++)
+  /* The two sets must not overlap */
+  if (numSamples < 2 * SELF_TEST_AVG_SAMPLES)
   {
-    first_set_avg += self_test_data[i];
+    selfTestFailReason = "finished too early";
+    return SELF_TEST_FAIL_SIGNAL_ISSUE;
   }
-  first_set_avg = first_set_avg / 16;
+
+  /*6. Average the first 50 ms of data right after ST is set. */
+  firstSetAvg /= SELF_TEST_AVG_SAMPLES;
 
   /*7. Average the last 50 ms of data right before ST_DONE goes high. */
-  //50ms = 16 samples at 320 Hz
-  for (i = self_test_index - 1; i > self_test_index - 1 - 16; i--)
+  for (i = 0; i < SELF_TEST_AVG_SAMPLES; i++)
   {
-    second_set_avg += self_test_data[i];
+    lastSetAvg += lastSamples[i];
   }
-  second_set_avg = second_set_avg / 16;
+  lastSetAvg /= SELF_TEST_AVG_SAMPLES;
 
   /*8. If the absolute value of the difference between the two averaged values
    * is greater than 5 LSB, the self test passes. */
-  uint16_t diff = abs((int16_t) second_set_avg - (int16_t) first_set_avg);
-  self_test_result = diff > 5 ? SELF_TEST_PASS : SELF_TEST_FAIL_SIGNAL_ISSUE;
+  return abs((int32_t) lastSetAvg - (int32_t) firstSetAvg) > 5 ? SELF_TEST_PASS : SELF_TEST_FAIL_SIGNAL_ISSUE;
+}
 
-  //adxl371_reset(&adxl371);
-  adxl371_set_op_mode(&adxl371, ADXL371_STANDBY);
-
-  return self_test_result;
+const char *adxl371_get_self_test_fail_reason(void)
+{
+  return selfTestFailReason;
 }
 
 void adxl371_configure(uint8_t rate)
