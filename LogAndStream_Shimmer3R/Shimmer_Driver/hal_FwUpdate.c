@@ -432,7 +432,9 @@ void platform_resetPlannedWhenAllowed(bool dropIfSensing)
 {
   if (!ShimFwu_resetMustWait() && !hostUsingCard())
   {
-    if (!shimmerStatus.sensing)
+    /* not within FWU_RESTART_QUIET_S of an update command: its reply may not
+     * have gone yet (the main loop sends it), so the reset waits below */
+    if (!shimmerStatus.sensing && !ShimFwu_updateCommandRecent())
     {
       FwUpdate_plannedReset();
     }
@@ -444,14 +446,16 @@ void platform_resetPlannedWhenAllowed(bool dropIfSensing)
      * recording to end, as below, never cuts it */
   }
   /* an update session is open, a trial is not yet healthy, a host is using
-   * the card, or (a reset that must still run) a recording is on: the reset
+   * the card, an update command's reply may still be going out, or (a reset
+   * that must still run) a recording is on: the reset
    * waits, and FwUpdate_onMainLoopPass() runs it once it may. One that is
    * dropped while sensing keeps that condition. */
   if (deferredReset != 2U)
   {
     deferredReset = dropIfSensing ? 1U : 2U;
   }
-  printf("Planned reset deferred: firmware update, trial or card in use\r\n");
+  printf("Planned reset deferred: firmware update, trial, reply or card in "
+         "use\r\n");
 }
 
 void FwUpdate_noteHostCardAccess(void)
@@ -477,12 +481,15 @@ void FwUpdate_onMainLoopPass(void)
   /* a planned reset that had to wait (platform_resetPlannedWhenAllowed). It
    * also waits while a Bluetooth host is connected: a host that reconnected
    * while the reboot was held (after a reboot on disconnect, say) would
-   * otherwise lose its new link to it. One that must still run (kind 2, the
+   * otherwise lose its new link to it. It waits FWU_RESTART_QUIET_S after an
+   * update command too, so that command's reply (an Abort's, say) goes out
+   * before it, from this main loop. One that must still run (kind 2, the
    * reboot when advertising will not start) waits while a recording is on and
    * runs when it ends; one that must not cut a recording (kind 1) is dropped
    * if one has started. */
-  if (deferredReset != 0U && !ShimFwu_resetMustWait() && !hostUsingCard()
-      && !shimmerStatus.btConnected && !(deferredReset == 2U && shimmerStatus.sensing))
+  if (deferredReset != 0U && !ShimFwu_resetMustWait()
+      && !ShimFwu_updateCommandRecent() && !hostUsingCard() && !shimmerStatus.btConnected
+      && !(deferredReset == 2U && shimmerStatus.sensing))
   {
     uint8_t how = deferredReset;
 
