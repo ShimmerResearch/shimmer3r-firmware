@@ -158,7 +158,7 @@ void startTimer(uint32_t timerFreq);
 void stopTimer(void);
 void TIMER0IntHandler(void);
 
-self_test_result_t ads7028_factoryTestChipId(void);
+self_test_result_t ads7028_factoryTest(ads7028_test_details_t *details);
 void ads7028_swI2C4PpgOn(uint8_t state);
 HAL_StatusTypeDef ads7028_dataGetDma(uint8_t *dataRx);
 void configureAutoSequenceChannel(uint8_t ChannelIDs);

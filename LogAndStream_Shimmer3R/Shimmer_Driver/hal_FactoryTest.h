@@ -98,6 +98,15 @@ given above */
 #define TEST_BT_MODULE_FW_LEGACY                   "v01.04.16.16"
 #define TEST_BT_MODULE_FW                          "v01.04.18.18"
 
+/* ADS7028 analog supply check (S3R_TEST_0015, DEV-1867). The chip measures the
+ * same buffered half-battery signal as the MCU, against the same 3.0V sense
+ * rail, so the divider and the rail cancel and only the two ADCs' own errors
+ * are left: a good board agreed to 0.1%. With AVDD open and the chip fed
+ * through its digital supply and pins, it read 18% high. */
+#define TEST_TOLERANCE_ADS7028_VBATT_PERCENT       5
+#define TEST_ADS7028_VBATT_NUM_READINGS            10
+#define TEST_ADS7028_VBATT_READING_INTERVAL_MS     10
+
 #define GSR_TEST_TOLERANCE_7_PERCENT               0.07
 #define GSR_TEST_TOLERANCE_8_PERCENT               0.08
 
@@ -159,6 +168,14 @@ typedef enum
   LSE_MEAS_ERR_PARAM,         /* NULL output pointer */
 } lse_meas_result_t;
 
+/* Measurements behind the ADS7028 result (S3R_TEST_0015). */
+typedef struct
+{
+  uint16_t adcBattMv; /* battery voltage from ADS7028 channel 7 */
+  uint16_t mcuBattMv; /* battery voltage from the MCU's ADC */
+  uint8_t powerLost;  /* the chip lost power or its settings during the test */
+} ads7028_test_details_t;
+
 void hal_run_factory_test(factory_test_t factoryTestToRun, char *bufPtr);
 lse_meas_result_t measureLseErrorPpmX10(int32_t *lseErrorPpmX10);
 void print_date_and_time(void);
@@ -175,6 +192,8 @@ void print_chip_test_result(const char *testId,
     const char *chipId,
     self_test_result_t self_test_result,
     float_t tempCal);
+void print_ads7028_test_result(self_test_result_t self_test_result,
+    const ads7028_test_details_t *details);
 uint8_t gsrFactoryTest_run(void);
 void gsrFactoryTest_printResults(void);
 HAL_StatusTypeDef gsrFactoryTest_getAvgGsr(uint32_t *gsrResistance);
