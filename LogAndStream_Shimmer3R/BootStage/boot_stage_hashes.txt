@@ -8,4 +8,4 @@
 # need not match: CI's own failure message gives the line to add.
 #
 # version  sha256 of the boot stage block (0x08000000 up to its end)
-1 a19e7140a80d2ca2df62084a8c5edf2857e15d19da6a0e0656b668a1e03a3a54
+1 ebcb51e0ebedb5c079dc7bf49241c8c94299ef2d44dbb53b234f62ff1c6a7186
