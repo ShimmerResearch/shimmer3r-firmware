@@ -25,6 +25,8 @@
 #define DATA_READY_TIMEOUT_MS 50U
 /* Samples averaged at each end of the self-test: 50 ms at 320 Hz */
 #define SELF_TEST_AVG_SAMPLES 16U
+/* The self-test passes if the z-axis moves by more than this */
+#define SELF_TEST_MIN_LSB     5
 
 struct adxl371_dev adxl371;
 
@@ -77,9 +79,12 @@ self_test_result_t adxl371_self_test(void)
   }
 
   /*1. Ensure that the low-pass activity filter is enabled. */
-  /* Low-pass filter enabled by default. High-pass gets automatically disabled
-   * for self-test operation */
+  /* Low-pass filter enabled by default. High-pass is too, and the chip disables
+   * it when the self-test starts. A sensor that didn't move would then step from
+   * 0 to its true offset, and a large offset could pass as movement. Disable it
+   * here instead, so that the step is over before the first sample (DEV-1870). */
   adxl371_reset(&adxl371);
+  adxl371_set_filter_hpf_mode(&adxl371, ADXL371_HPF_DISABLE);
 
   /*2. Place the device in measurement mode. */
   adxl371_set_odr(&adxl371, ADXL371_ODR_320HZ);
@@ -103,11 +108,11 @@ self_test_result_t adxl371_self_test(void)
 static self_test_result_t adxl371_self_test_measure(void)
 {
   uint8_t buf[6];
-  uint16_t z;
-  uint16_t lastSamples[SELF_TEST_AVG_SAMPLES] = { 0 };
+  int16_t z;
+  int16_t lastSamples[SELF_TEST_AVG_SAMPLES] = { 0 };
   uint32_t numSamples = 0;
-  uint32_t firstSetAvg = 0;
-  uint32_t lastSetAvg = 0;
+  int32_t firstSetSum = 0;
+  int32_t lastSetSum = 0;
   uint8_t selfTestReg = 0;
   uint8_t isRunning = 0;
   uint32_t startTick;
@@ -143,10 +148,13 @@ static self_test_result_t adxl371_self_test_measure(void)
     lastSampleTick = HAL_GetTick();
 
     adxl371_spi_reg_read_multiple(&adxl371, ADXL371_X_DATA_H, buf, sizeof(buf));
-    z = (buf[4] << 4) | (buf[5] >> 4);
+    /* Signed 12-bit reading, left-justified in two bytes. Read as unsigned, a
+     * small negative one counts as about 4095, and a sensor that didn't move
+     * can pass (DEV-1870). */
+    z = (int16_t) ((buf[4] << 8) | buf[5]) >> 4;
     if (numSamples < SELF_TEST_AVG_SAMPLES)
     {
-      firstSetAvg += z;
+      firstSetSum += z;
     }
     lastSamples[numSamples % SELF_TEST_AVG_SAMPLES] = z;
     numSamples++;
@@ -172,19 +180,19 @@ static self_test_result_t adxl371_self_test_measure(void)
     return SELF_TEST_FAIL_SIGNAL_ISSUE;
   }
 
-  /*6. Average the first 50 ms of data right after ST is set. */
-  firstSetAvg /= SELF_TEST_AVG_SAMPLES;
-
-  /*7. Average the last 50 ms of data right before ST_DONE goes high. */
+  /*6. Average the first 50 ms of data right after ST is set.
+   *7. Average the last 50 ms of data right before ST_DONE goes high.
+   * Both are kept as sums, so that neither average is rounded. */
   for (i = 0; i < SELF_TEST_AVG_SAMPLES; i++)
   {
-    lastSetAvg += lastSamples[i];
+    lastSetSum += lastSamples[i];
   }
-  lastSetAvg /= SELF_TEST_AVG_SAMPLES;
 
   /*8. If the absolute value of the difference between the two averaged values
    * is greater than 5 LSB, the self test passes. */
-  return abs((int32_t) lastSetAvg - (int32_t) firstSetAvg) > 5 ? SELF_TEST_PASS : SELF_TEST_FAIL_SIGNAL_ISSUE;
+  return abs(lastSetSum - firstSetSum) > (int32_t) (SELF_TEST_MIN_LSB * SELF_TEST_AVG_SAMPLES) ?
+      SELF_TEST_PASS :
+      SELF_TEST_FAIL_SIGNAL_ISSUE;
 }
 
 const char *adxl371_get_self_test_fail_reason(void)
