@@ -48,6 +48,7 @@ void adxl371_driver_init(void);
 void adxl371_selectDevice(void);
 void adxl371_unselectDevice(void);
 self_test_result_t adxl371_self_test(void);
+const char *adxl371_get_self_test_fail_reason(void);
 void adxl371_configure(uint8_t rate);
 HAL_StatusTypeDef adxl371_accel_get(uint8_t *buf);
 int32_t adxl371_is_data_rdy(void);

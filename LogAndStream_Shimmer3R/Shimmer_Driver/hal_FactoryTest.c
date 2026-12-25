@@ -1111,13 +1111,13 @@ void SPI_test(void)
   }
   else
   {
-    self_test_result = ads7028_factoryTestChipId();
+    ads7028_test_details_t ads7028Details;
+    self_test_result = ads7028_factoryTest(&ads7028Details);
     if (self_test_result)
     {
       shimmerStatus.testResult |= S3R_TEST_0015;
     }
-    print_chip_test_result("S3R_TEST_0015", "ADS7028", self_test_result,
-        TEST_THRESHOLD_DEG_IMU_TEMPERATURE_INVALID);
+    print_ads7028_test_result(self_test_result, &ads7028Details);
   }
 
   tempCal = TEST_THRESHOLD_DEG_IMU_TEMPERATURE_INVALID;
@@ -1193,6 +1193,11 @@ void SPI_test(void)
     self_test_result = adxl371_self_test();
     print_chip_test_result("S3R_TEST_0018", "ADXL371", self_test_result,
         TEST_THRESHOLD_DEG_IMU_TEMPERATURE_INVALID);
+    if (adxl371_get_self_test_fail_reason() != NULL)
+    {
+      sprintf(buffer, " - ADXL371 self-test: %s\r\n", adxl371_get_self_test_fail_reason());
+      ShimFactoryTest_sendReport(buffer);
+    }
     if (self_test_result)
     {
       shimmerStatus.testResult |= S3R_TEST_0018;
@@ -1343,6 +1348,33 @@ void print_chip_test_result(const char *testId,
     sprintf(buffer, " - %s - %s: %s%s (%.2f degC)\r\n", testId,
         selfTestResultStr, chipId, selfTestDetailsStr, tempCal);
   }
+  ShimFactoryTest_sendReport(buffer);
+}
+
+/* The host report parsers file a line under the first name they recognise and
+ * look for "VBatt =" before "ADS7028", so the voltages here must not be labelled
+ * "VBatt". They also take the failure reason from the words after the dash. */
+void print_ads7028_test_result(self_test_result_t self_test_result,
+    const ads7028_test_details_t *details)
+{
+  if (self_test_result == SELF_TEST_FAIL_CHIP_DETECTION)
+  {
+    //No measurements to show
+    print_chip_test_result("S3R_TEST_0015", "ADS7028", self_test_result,
+        TEST_THRESHOLD_DEG_IMU_TEMPERATURE_INVALID);
+    return;
+  }
+
+  const char *reason = "";
+  if (self_test_result != SELF_TEST_PASS)
+  {
+    reason = details->powerLost ?
+        SELF_TEST_STR_SIGNAL_ISSUE ": supply lost during test" :
+        SELF_TEST_STR_SIGNAL_ISSUE ": analog supply/conversion";
+  }
+  sprintf(buffer, " - S3R_TEST_0015 - %s: ADS7028%s (battery %umV, expected %umV)\r\n",
+      self_test_result == SELF_TEST_PASS ? SELF_TEST_STR_PASS : SELF_TEST_STR_FAIL,
+      reason, details->adcBattMv, details->mcuBattMv);
   ShimFactoryTest_sendReport(buffer);
 }
 

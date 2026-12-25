@@ -36,9 +36,20 @@
  /*
  * the following Timeout is useful to give the control back to the applications
  * in case of errors in either BSP_SD_ReadCpltCallback() or BSP_SD_WriteCpltCallback()
- * the value by default is as defined in the BSP platform driver otherwise 30 secs
+ *
+ * Each wait below is bounded by SD_TIMEOUT: for the card to reach the transfer
+ * state before a command, for a transfer's completion flag, and for the card to
+ * leave its busy state after one. It was CubeMX's 30 s. The SD specification
+ * (Physical Layer, 4.6.2) allows a read 100 ms and a write's busy 250 ms (SDSC,
+ * SDHC) or 500 ms (SDXC), so 5 s is ten times the longest a working card may
+ * take. Every wait blocks the main loop, Bluetooth included, and one FatFs call
+ * makes several accesses: at 30 s a card that stopped answering - one switched
+ * off under a mounted volume (DEV-1742) - held the unit for minutes per call.
+ *
+ * And once one wait has run out, the rest fail at once (SD_timeoutLatch below)
+ * until the next bring-up (DEV-1746).
  */
-#define SD_TIMEOUT 30 * 1000
+#define SD_TIMEOUT (5U * 1000U)
 
 #define SD_DEFAULT_BLOCK_SIZE 512
 
@@ -85,6 +96,19 @@ __ALIGN_BEGIN static uint8_t scratch[BLOCKSIZE] __ALIGN_END;
 #endif
 /* Disk status */
 static volatile DSTATUS Stat = STA_NOINIT;
+/* Set when any wait below runs out of SD_TIMEOUT, and cleared only by the next
+ * bring-up (MX_SDMMC1_SD_Init(), through SD_clearTimeoutLatch()). While it is
+ * set, every access and status query fails at once, without touching the bus.
+ *
+ * A card that has missed SD_TIMEOUT is ten times past its specification: it is
+ * not coming back by itself, and nothing but a power cycle and re-identify
+ * recovers it. Without the latch each later access waited out its own
+ * SD_TIMEOUT against it, one after another - a log start, a file transfer and a
+ * sdlog.cfg write each make several - and the unit answered nothing meanwhile.
+ * With it the first access costs SD_TIMEOUT and the caller sees the error;
+ * every caller already handles one (FR_DISK_ERR), as it must for a card pulled
+ * from the slot. */
+static volatile uint8_t sdTimedOut = 0;
 volatile  UINT  WriteStatus = 0, ReadStatus = 0;
 /* Private function prototypes -----------------------------------------------*/
 static DSTATUS SD_CheckStatus(BYTE lun);
@@ -118,13 +142,25 @@ const Diskio_drvTypeDef  SD_Driver =
 
 /* Private functions ---------------------------------------------------------*/
 
+/* A wait ran out of SD_TIMEOUT: see sdTimedOut */
+static void SD_latchTimeout(void)
+{
+  sdTimedOut = 1;
+}
+
+void SD_clearTimeoutLatch(void)
+{
+  sdTimedOut = 0;
+}
+
 static int SD_CheckStatusWithTimeout(uint32_t timeout)
 {
   uint32_t timer = HAL_GetTick();
 
-  /* A card that failed to initialise never becomes ready: fail now rather
-   * than poll it for the whole timeout (SD_TIMEOUT is 30 s) */
-  if (hsd1.Instance == NULL)
+  /* A card that failed to initialise never becomes ready, nor does one that
+   * has already missed a wait: fail now rather than poll it for the whole
+   * timeout */
+  if ((hsd1.Instance == NULL) || sdTimedOut)
   {
     return -1;
   }
@@ -138,12 +174,20 @@ static int SD_CheckStatusWithTimeout(uint32_t timeout)
     }
   }
 
+  SD_latchTimeout();
   return -1;
 }
 
 static DSTATUS SD_CheckStatus(BYTE lun)
 {
   Stat = STA_NOINIT;
+
+  /* Not initialised, as far as FatFs is concerned, until the next bring-up:
+   * FatFs then fails the call with no access to the card */
+  if (sdTimedOut)
+  {
+    return Stat;
+  }
 
   if(HAL_SD_SharedGetCardState(OWNER_FATFS) == MSD_OK)
   {
@@ -233,6 +277,7 @@ DRESULT SD_read(BYTE lun, BYTE *buff, DWORD sector, UINT count)
       if (ReadStatus == 0)
       {
         res = RES_ERROR;
+        SD_latchTimeout();
       }
       else
       {
@@ -253,6 +298,10 @@ DRESULT SD_read(BYTE lun, BYTE *buff, DWORD sector, UINT count)
 #endif
             break;
           }
+        }
+        if (res != RES_OK)
+        {
+          SD_latchTimeout();
         }
       }
     }
@@ -275,6 +324,7 @@ DRESULT SD_read(BYTE lun, BYTE *buff, DWORD sector, UINT count)
           if (ReadStatus == 0)
           {
             res = RES_ERROR;
+            SD_latchTimeout();
             break;
           }
 
@@ -299,6 +349,7 @@ DRESULT SD_read(BYTE lun, BYTE *buff, DWORD sector, UINT count)
             if ((HAL_GetTick() - timeout) >= SD_TIMEOUT)
             {
               ret = MSD_ERROR;
+              SD_latchTimeout();
               break;
             }
           }
@@ -380,6 +431,7 @@ DRESULT SD_write(BYTE lun, const BYTE *buff, DWORD sector, UINT count)
       if (WriteStatus == 0)
       {
         res = RES_ERROR;
+        SD_latchTimeout();
       }
       else
       {
@@ -392,6 +444,10 @@ DRESULT SD_write(BYTE lun, const BYTE *buff, DWORD sector, UINT count)
             res = RES_OK;
             break;
           }
+        }
+        if (res != RES_OK)
+        {
+          SD_latchTimeout();
         }
       }
     }
@@ -421,6 +477,7 @@ DRESULT SD_write(BYTE lun, const BYTE *buff, DWORD sector, UINT count)
           }
           if (WriteStatus == 0)
           {
+            SD_latchTimeout();
             break;
           }
 
@@ -434,6 +491,7 @@ DRESULT SD_write(BYTE lun, const BYTE *buff, DWORD sector, UINT count)
             if ((HAL_GetTick() - timeout) >= SD_TIMEOUT)
             {
               ret = MSD_ERROR;
+              SD_latchTimeout();
               break;
             }
           }

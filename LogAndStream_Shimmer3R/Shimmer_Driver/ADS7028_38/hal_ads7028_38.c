@@ -51,6 +51,7 @@ static void initTIMER(void);
 void TIMER0IntHandler(void);
 #else
 #include "gpio.h"
+#include "hal_adc.h"
 #include "stm32u5xx_hal.h"
 
 //TODO try to get manual mode working
@@ -499,17 +500,93 @@ void delay_ms(const uint32_t delay_time_ms)
 // TODO decide where to put this
 //*****************************************************************************
 
-self_test_result_t ads7028_factoryTestChipId(void)
+//*****************************************************************************
+//
+//!\brief  Factory test of the ADS7028 (S3R_TEST_0015, DEV-1867).
+//!
+//!Reading a register only proves the digital side works. A chip whose AVDD pin
+//!is open still answers, powered through its other pins, and its readings are
+//!wrong because AVDD is also the ADC's reference. So after detecting the chip,
+//!convert the battery channel, which the MCU measures too, and compare them.
+//!The chip must also hold its power and settings while that runs.
+//!
+//!The caller must already have the sensing power on and SPI1 initialised.
+//!
+//!\param details receives the measurements, all zero if the chip isn't detected.
+//!
+//!\return SELF_TEST_PASS, SELF_TEST_FAIL_CHIP_DETECTION or
+//!SELF_TEST_FAIL_SIGNAL_ISSUE.
+//
+//*****************************************************************************
+self_test_result_t ads7028_factoryTest(ads7028_test_details_t *details)
 {
-  uint8_t retVal = 0, sysStatus = 0;
-  self_test_result_t self_test_result = SELF_TEST_PASS;
+  uint8_t retVal = 0, sysStatus = 0, chSel = 0;
+  uint32_t adcSum = 0, mcuSum = 0, numPairs = 0;
+
+  memset(details, 0, sizeof(*details));
+
+  /* BOR (bit 0) is set by a power-up and is cleared below, so it only reads 1 if
+   * the chip was powered off since the last test. Leave it out of the check. */
+  retVal = readSingleRegister(SYSTEM_STATUS_ADDRESS, &sysStatus);
+  if (retVal != HAL_OK
+      || (sysStatus | SYSTEM_STATUS_BOR_MASK) != (SYSTEM_STATUS_DEFAULT | SYSTEM_STATUS_BOR_MASK))
+  {
+    return SELF_TEST_FAIL_CHIP_DETECTION;
+  }
+
+  //Write 1 to clear BOR. It comes back on its own if the supply drops out.
+  writeSingleRegister(SYSTEM_STATUS_ADDRESS, SYSTEM_STATUS_BOR_MASK);
+
+  configureAutoSequenceChannel(1 << ADS7028_VBATT);
+  writeSingleRegister(SEQUENCE_CFG_ADDRESS,
+      SEQUENCE_CFG_SEQ_MODE_AUTO_SEQ | SEQUENCE_CFG_SEQ_START_ENABLED);
+
+  /* Take the two ADCs' readings in pairs, so that a battery voltage that moves
+   * (charging, or no battery fitted) moves both. A pair is left out if the MCU
+   * can't take its half, which happens when a routine battery read is underway. */
+  for (uint8_t i = 0; i < TEST_ADS7028_VBATT_NUM_READINGS; i++)
+  {
+    uint8_t data[2] = { 0 };
+    uint16_t mcuCounts = 0;
+
+    delay_ms(TEST_ADS7028_VBATT_READING_INTERVAL_MS);
+
+    if (readBattCountsBlocking(&mcuCounts) != HAL_OK)
+    {
+      continue;
+    }
+
+    /* The end of each read starts the next conversion, so what is waiting was
+     * converted an interval ago. Discard it and read the one that triggers. */
+    (void) readDataAutoSeq(data);
+    delay_us(3); //wait for conversion to complete
+    adcSum += ((uint16_t) readDataAutoSeq(data)) & 0x0FFF;
+    mcuSum += mcuCounts;
+    numPairs++;
+  }
+
+  stopAds7028Conversions();
 
   retVal = readSingleRegister(SYSTEM_STATUS_ADDRESS, &sysStatus);
-  if (retVal != HAL_OK || sysStatus != SYSTEM_STATUS_DEFAULT)
+  retVal |= readSingleRegister(AUTO_SEQ_CHSEL_ADDRESS, &chSel);
+  details->powerLost = (retVal != HAL_OK || (sysStatus & SYSTEM_STATUS_BOR_MASK)
+      || chSel != (1 << ADS7028_VBATT));
+
+  configureAutoSequenceChannel(AUTO_SEQ_CHSEL_DEFAULT);
+
+  if (numPairs > 0)
   {
-    self_test_result = SELF_TEST_FAIL_CHIP_DETECTION;
+    //Both are 12-bit readings of half the battery voltage, against the same rail
+    details->adcBattMv = (adcSum * VREF_EXTERNAL_SUPPLY_MV * 2) / (4095 * numPairs);
+    details->mcuBattMv = (mcuSum * VREF_EXTERNAL_SUPPLY_MV * 2) / (4095 * numPairs);
   }
-  return self_test_result;
+
+  uint32_t difference = adcSum > mcuSum ? adcSum - mcuSum : mcuSum - adcSum;
+  if (details->powerLost || mcuSum == 0 || difference * 100 > mcuSum * TEST_TOLERANCE_ADS7028_VBATT_PERCENT)
+  {
+    return SELF_TEST_FAIL_SIGNAL_ISSUE;
+  }
+  return SELF_TEST_PASS;
 }
 
 //*****************************************************************************

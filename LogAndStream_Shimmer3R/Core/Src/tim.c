@@ -23,6 +23,7 @@
 /* USER CODE BEGIN 0 */
 #include "iwdg.h"
 
+#include "CYW20820/CYW20820.h"
 #include <Boards/shimmer_boards.h>
 #include <LEDs/shimmer_leds.h>
 #include <LEDs/shimmer_leds_phase.h>
@@ -452,6 +453,9 @@ static void ledBlinkTimerCallback(struct __TIM_HandleTypeDef *htim)
   petWatchdog();
 
   LogAndStream_blinkTimerCommon();
+
+  /* DEV-1824: counts down to the start of Bluetooth advertising */
+  BT_advStartTick();
 }
 
 /* LED phase lock (log-and-stream-common LEDs/). TIM6 counts at 800 Hz

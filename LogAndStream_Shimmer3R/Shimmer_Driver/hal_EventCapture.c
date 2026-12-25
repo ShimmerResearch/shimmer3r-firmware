@@ -94,6 +94,38 @@ uint8_t Board_evtTtlLevel(void)
   return (HAL_GPIO_ReadPin(GPIO_EXTERNAL_GPIO_Port, GPIO_EXTERNAL_Pin) == GPIO_PIN_SET) ? 1U : 0U;
 }
 
+/* Main loop, while disarmed only (ShimEvt_readTtlPinPulledUp): PE9 is then a
+ * plain input with no pull, so a line nothing drives floats. Only its PUPDR
+ * field changes, to 01, pull-up (RM0456, GPIO port pull-up/pull-down register
+ * GPIOx_PUPDR), and back to what it held: the mode, the alternate function and
+ * EXTI are untouched, so EXTI9 stays with USB_VBUS. The pull-up is about
+ * 40 kOhm, so 1 ms is many time constants of any load a dock puts on the pin. */
+uint8_t Board_evtTtlLevelPulledUp(void)
+{
+  uint32_t shift = POSITION_VAL(GPIO_EXTERNAL_Pin) * 2U;
+  uint32_t field = GPIO_PUPDR_PUPD0 << shift;
+  uint32_t was;
+  uint32_t primask;
+  uint8_t level;
+
+  /* PUPDR is shared with the port's other pins: no read-modify-write of it
+   * may be interleaved with another */
+  primask = __get_PRIMASK();
+  __disable_irq();
+  was = GPIO_EXTERNAL_GPIO_Port->PUPDR & field;
+  MODIFY_REG(GPIO_EXTERNAL_GPIO_Port->PUPDR, field, GPIO_PULLUP << shift);
+  __set_PRIMASK(primask);
+
+  HAL_Delay(1);
+  level = Board_evtTtlLevel();
+
+  primask = __get_PRIMASK();
+  __disable_irq();
+  MODIFY_REG(GPIO_EXTERNAL_GPIO_Port->PUPDR, field, was);
+  __set_PRIMASK(primask);
+  return level;
+}
+
 static void pushCapture(uint8_t level, uint16_t ageUs, uint64_t now, uint8_t flags)
 {
   uint32_t ageTicks = ((uint32_t) ageUs * 32768UL + (TTL_TIMER_HZ / 2U)) / TTL_TIMER_HZ;
