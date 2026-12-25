@@ -79,6 +79,8 @@ extern "C"
   ULONG USBD_STORAGE_GetMediaBlocklength(VOID);
 
   /* USER CODE BEGIN EFP */
+  /* DEV-699: ms since the host last read or wrote the drive */
+  uint32_t UsbMsc_msSinceLastAccess(void);
 
   /* USER CODE END EFP */
 

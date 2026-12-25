@@ -14,6 +14,7 @@
 #include <CYW20820/hal_CYW20820.h>
 #include <stdlib.h>
 
+#include "FwUpdate/shimmer_fwu_session.h"
 #include "main.h"
 #include "rtc.h"
 #include "usart.h"
@@ -520,10 +521,20 @@ void BT_rebootAfterModuleRestart(void)
            "unusable until the sensor restarts\r\n");
     return;
   }
-  /* A module that restarts whenever its radio starts would otherwise have the
-   * MCU reboot for ever */
-  if (btModuleRestartInAdvStart && !BT_countAdvStartReboot())
+  /* A module that restarts whenever its radio starts, or before advertising
+   * has begun, would otherwise have the MCU reboot for ever. Every such reboot
+   * counts: the count is cleared once advertising has started (DEV-699). */
+  if (!BT_countAdvStartReboot())
   {
+    return;
+  }
+  /* DEV-699: nor in the middle of a firmware update session, whose flash
+   * writes a reset would cut: the reboot waits for the session to end */
+  if (ShimFwu_sessionActive())
+  {
+    printf("BT module restart: firmware update in progress, rebooting once "
+           "it ends\r\n");
+    ShimFwu_sessionRebootWhenIdle();
     return;
   }
   printf("BT module restart: rebooting the MCU to re-provision it\r\n");
@@ -1854,6 +1865,15 @@ static void BT_rebootAfterFailedAdvStart(void)
   btAdvStartFailed = 0;
   if (BT_countAdvStartReboot())
   {
+    /* DEV-699: not in the middle of a firmware update session, whose flash
+     * writes a reset would cut: the reboot waits for the session to end */
+    if (ShimFwu_sessionActive())
+    {
+      printf("Start advertising: no reply, rebooting once the firmware "
+             "update ends\r\n");
+      ShimFwu_sessionRebootWhenIdle();
+      return;
+    }
     printf("Start advertising: no reply, rebooting the MCU to set the module "
            "up again\r\n");
     platform_reset();

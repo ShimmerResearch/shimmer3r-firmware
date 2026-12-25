@@ -43,6 +43,12 @@
 #include "hal_Infomem.h"
 #include "shimmer_definitions.h"
 
+#include <string.h>
+
+#if defined(SHIMMER3R)
+#include "hal_FwUpdate.h"
+#endif
+
 #if HAL_TEST_INFOMEM
 uint8_t test_infomem_wr[INFOMEM_CONFIG_SIZE];
 uint8_t test_infomem_rd[INFOMEM_CONFIG_SIZE];
@@ -97,7 +103,12 @@ void InfoMem_update(uint8_t *configBytePtr, uint8_t *calibDumpPtr)
   if (configBytePtr != 0)
   {
 #if defined(SHIMMER3R)
-    for (j = 0; j < INFOMEM_CONFIG_SIZE; j += QUAD_WORD_BYTE_SIZE)
+    /* DEV-699: the first block last (below). It holds sensors1 and the
+     * sampling rate, which ShimConfig_readRam() takes as "this page holds a
+     * configuration": a power cut part-way through the save then leaves it
+     * blank, and the page loads the defaults rather than a half-blank
+     * configuration (the blocks not yet written read 0xFF with no error) */
+    for (j = QUAD_WORD_BYTE_SIZE; j < INFOMEM_CONFIG_SIZE; j += QUAD_WORD_BYTE_SIZE)
     {
       status |= HAL_FLASH_Program(FLASH_TYPEPROGRAM_QUADWORD,
           INFOMEM_CONFIG_OFFSET + j, (uint32_t) (configBytePtr + j));
@@ -151,6 +162,15 @@ void InfoMem_update(uint8_t *configBytePtr, uint8_t *calibDumpPtr)
 #endif
 #endif
 
+#if defined(SHIMMER3R)
+  /* DEV-699: the configuration's first block, last of all (above) */
+  if (configBytePtr != 0)
+  {
+    status |= HAL_FLASH_Program(FLASH_TYPEPROGRAM_QUADWORD,
+        INFOMEM_CONFIG_OFFSET, (uint32_t) configBytePtr);
+  }
+#endif
+
   //Lock the flash memory after writing
   status |= HAL_FLASH_Lock();
 #if defined(SHIMMER3R)
@@ -170,14 +190,46 @@ void InfoMem_update(uint8_t *configBytePtr, uint8_t *calibDumpPtr)
   }
 }
 
+/* DEV-699: infomem is erased and rewritten on every settings save, so a power
+ * cut there can leave words that fail the flash error check. Read through the
+ * update's flagged read, an error there reads as blank (all 0xFF) and is
+ * reported (InfoMem_readFailed), so the configuration falls back to its
+ * defaults and the next save rewrites the page, instead of a fault at every
+ * start.
+ * (reading 512 bytes takes 0x4ed clk cpu cycles) */
+#if defined(SHIMMER3R)
+static bool infomemReadFailed;
+
+/* Was any infomem read since the last call torn? Clears the flag. */
+bool InfoMem_readFailed(void)
+{
+  bool failed = infomemReadFailed;
+
+  infomemReadFailed = false;
+  return failed;
+}
+#endif
+
+static void readInfomem(uint8_t *buf, uint32_t addr, uint16_t size)
+{
+#if defined(SHIMMER3R)
+  if (!FwUpdate_readFlash(addr, buf, size))
+  {
+    memset(buf, 0xFF, size);
+    infomemReadFailed = true;
+  }
+#else
+  memcpy(buf, (uint8_t *) addr, size);
+#endif
+}
+
 uint8_t InfoMem_read(uint16_t addr, uint8_t *buf, uint16_t size)
 {
   if (addr + size > INFOMEM_CONFIG_SIZE)
   {
     return 1;
   }
-  //reading 512 bytes takes 0x4ed clk cpu cycles
-  memcpy(buf, (uint8_t *) INFOMEM_CONFIG_OFFSET + addr, size);
+  readInfomem(buf, INFOMEM_CONFIG_OFFSET + addr, size);
 
   return 0;
 }
@@ -188,8 +240,7 @@ uint8_t InfoMem_readCalib(uint8_t *buf, uint16_t addr, uint16_t size)
   {
     return 1;
   }
-  //reading 512 bytes takes 0x4ed clk cpu cycles
-  memcpy(buf, (uint8_t *) INFOMEM_CALIB_OFFSET + addr, size);
+  readInfomem(buf, INFOMEM_CALIB_OFFSET + addr, size);
 
   return 0;
 }
@@ -203,8 +254,7 @@ uint8_t InfoMem_readTest(uint8_t *buf, uint16_t addr, uint16_t size)
   {
     return 1;
   }
-  //reading 512 bytes takes 0x4ed clk cpu cycles
-  memcpy(buf, (uint8_t *) INFOMEM_TEST_OFFSET + addr, size);
+  readInfomem(buf, INFOMEM_TEST_OFFSET + addr, size);
 
   return 0;
 }

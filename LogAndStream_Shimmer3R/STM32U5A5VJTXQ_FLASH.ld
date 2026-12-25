@@ -46,7 +46,11 @@ MEMORY
 {
   RAM   (xrw) : ORIGIN = 0x20000000, LENGTH = 2496K
   SRAM4 (xrw) : ORIGIN = 0x28000000, LENGTH = 16K
-  FLASH (rx)  : ORIGIN = 0x08000000, LENGTH = 4096K
+  /* DEV-699: slot A, behind the 32 KB boot stage. An image may use 2000 KB,
+   * the size of slot B, so that every release fits both slots
+   * (FwUpdate/shimmer_fwu_layout.h). STM32U5A5VJTXQ_FLASH_SLOT_B.ld is the
+   * same script for slot B; keep the two in step. */
+  FLASH (rx)  : ORIGIN = 0x08008000, LENGTH = 2000K
 }
 
 /* Sections */
@@ -56,6 +60,13 @@ SECTIONS
   .isr_vector (READONLY) :
   {
     KEEP(*(.isr_vector)) /* Startup code */
+  } >FLASH
+
+  /* DEV-699: the image header, at a fixed offset after the vector table. The
+   * boot stage and every host read it there, so it never moves. */
+  .image_header ORIGIN(FLASH) + 0x400 (READONLY) :
+  {
+    KEEP(*(.image_header))
   } >FLASH
 
   /* The program code and other data into "FLASH" Rom type memory */

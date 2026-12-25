@@ -108,8 +108,13 @@ The compiled `.hex` file is written to `LogAndStream_Shimmer3R/Debug/` or `LogAn
 Use STM32CubeIDE's built-in debug/flash runner, the **STM32CubeProgrammer**, or any ST-LINK-compatible tool:
 
 ```bash
-STM32_Programmer_CLI -c port=SWD -w LogAndStream_Shimmer3R/Debug/LogAndStream_Shimmer3R.hex -rst
+STM32_Programmer_CLI -c port=SWD -w LogAndStream_Shimmer3R/Debug/LogAndStream_Shimmer3R_combined.hex -v -rst
 ```
+
+Flash `_combined.hex`: the boot stage and both stamped slot builds (DEV-699). The
+plain `LogAndStream_Shimmer3R.hex` is the slot A build before stamping, with no
+boot stage, and does not start on its own. Do it in one CLI session, as here
+(log-and-stream-common `docs/SHIMMER3_BUILD_AND_PROGRAMMING.md`).
 
 ---
 

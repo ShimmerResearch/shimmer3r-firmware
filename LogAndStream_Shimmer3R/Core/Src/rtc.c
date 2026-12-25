@@ -22,6 +22,7 @@
 
 /* USER CODE BEGIN 0 */
 
+#include "hal_FwUpdate.h"
 #include "shimmer_definitions.h"
 #include "time.h"
 #include <CYW20820/CYW20820.h>
@@ -179,7 +180,13 @@ void HAL_RTC_MspInit(RTC_HandleTypeDef *rtcHandle)
   if (rtcHandle->Instance == RTC)
   {
     /* USER CODE BEGIN RTC_MspInit 0 */
-
+    /* DEV-699: a change of RTC clock source makes HAL_RCCEx_PeriphCLKConfig
+     * reset the backup domain, which holds the boot stage's hand-off block:
+     * kept across it, so its start count still counts */
+    uint32_t handoffSaved[FWU_HANDOFF_WORDS];
+    FwUpdate_saveHandoff(handoffSaved);
+    /* and DEV-1824's count of advertising reboots (RTC_BT_REBOOTS_REG) */
+    uint32_t btRebootsSaved = TAMP->BKP18R;
     /* USER CODE END RTC_MspInit 0 */
 
     /** Initializes the peripherals clock
@@ -206,7 +213,11 @@ void HAL_RTC_MspInit(RTC_HandleTypeDef *rtcHandle)
     HAL_NVIC_SetPriority(RTC_IRQn, 1, 0);
     HAL_NVIC_EnableIRQ(RTC_IRQn);
     /* USER CODE BEGIN RTC_MspInit 1 */
-
+    FwUpdate_restoreHandoff(handoffSaved);
+    if (TAMP->BKP18R == 0U)
+    {
+      TAMP->BKP18R = btRebootsSaved; /* cleared by a backup-domain reset */
+    }
     /* USER CODE END RTC_MspInit 1 */
   }
 }
