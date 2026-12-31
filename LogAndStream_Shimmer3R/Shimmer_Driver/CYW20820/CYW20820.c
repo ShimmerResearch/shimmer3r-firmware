@@ -305,16 +305,19 @@ static volatile uint8_t btModuleStopping = 0;
 /* Bumped on every deliberate start and stop of the module. */
 static volatile uint32_t btModuleEpoch = 0;
 
-/* DEV-1824: after power-on, advertising starts BT_ADV_START_DELAY_TICKS after
- * the module's boot message, not as soon as the module is set up.
+/* DEV-1824: BLE advertising starts BT_ADV_START_DELAY_TICKS after the module's
+ * boot message, not as soon as the module is set up.
  *
- * About 3.0 s after its boot message the IF820 stops serving a BLE link that is
- * already up. The sensor keeps sending, the host receives nothing more, and the
- * link times out. Bench, v1.4.16.16, a stream started as soon as the link was
- * up: 9 of 10 power-ons lost the link, always within 20 ms of the same moment
- * after the boot message, while the MCU was idle. A link made after that moment
- * is not affected. The cause is inside the module, so this only keeps hosts
- * from connecting until it has passed.
+ * The IF820 calibrates its external oscillator when it boots, and its firmware
+ * is not stable until that is done, 2.95 s after the boot message (Infineon,
+ * who advise waiting 3 s or more). At that moment it stops serving a BLE link
+ * that is already up. The sensor keeps sending, the host receives nothing more,
+ * and the link can time out. Bench, v1.4.16.16, a stream started as soon as the
+ * link was up: 9 of 10 power-ons lost the link, always within 20 ms of the same
+ * moment, while the MCU was idle. A link made after that moment is not affected.
+ *
+ * Classic does not wait: a link that was open, or being set up, at that moment
+ * carried on as normal (DEV-1832, 19 power-ons).
  *
  * TIM6's 100 ms blink tick does the counting: it runs in sleep, and unlike an
  * RTC alarm it does not move when a host sets the clock. The first tick can
@@ -353,12 +356,15 @@ static volatile uint8_t btAdvStartSucceeded = 0;
 /* A reply was missed on every attempt, and the ticks left until the reboot. */
 static volatile uint8_t btAdvStartFailed = 0;
 static volatile uint8_t btAdvStartFailedTicks = 0;
-/* The list to run when advertising is due. NULL until the first-boot sequence
- * reaches the module, and for the whole of an SD sync boot, which does not
- * start advertising. */
+/* The list to run when advertising is due. NULL until the module has booted,
+ * and for as long as BLE is off, as it is in SD sync, unless advertising then
+ * had to be stopped (DEV-1832). */
 static uint8_t *volatile btAdvStartSteps = NULL;
 
-/* DEV-1832: restart BLE advertising that has become non-connectable.
+/* DEV-1832: put BLE advertising right when the module has started it by itself
+ * in a state that it should not be in.
+ *
+ * Non-connectable: advertising is stopped and started again.
  *
  * The IF820 restarts its own advertising when a BLE link ends. If the host had
  * connected about 80 ms after advertising started, the module can go on
@@ -369,8 +375,13 @@ static uint8_t *volatile btAdvStartSteps = NULL;
  * The module reports it: the state in EVT_GAP_ADV_STATE_CHANGED is then 6,
  * where it is 3 for the connectable advertising that the MCU asks for. The
  * states follow wiced_bt_ble_advert_mode_e in Infineon's BTSDK, which has a
- * second non-connectable one, 5. So when either is the latest state and no host
- * is connected, advertising is stopped and started again.
+ * second non-connectable one, 5. So it is when either is the latest state and
+ * no host is connected.
+ *
+ * On although BLE is off: advertising is stopped. The IF820 also starts it by
+ * itself when a Classic link ends, within 30 ms (bench, v1.4.16.16). Not in SD
+ * sync, where the radio goes off with the link and a command could collide with
+ * the sync's own.
  *
  * It waits BT_ADV_RESTART_DELAY_TICKS first (100 ms ticks): stream bytes that
  * the module had not sent when the link went are read as the start of a
@@ -382,9 +393,9 @@ static uint8_t *volatile btAdvStartSteps = NULL;
 /* After an unexpected module restart, in the same ticks: longer than
  * BT_MODULE_RESTART_SETTLE_S, so that nothing is sent before the MCU reboots */
 #define BT_ADV_MODULE_RESTART_DELAY_TICKS      150U
-/* The module's latest advertising state, and whether it is non-connectable. */
+/* The module's latest advertising state, and whether it has to be put right. */
 static volatile uint8_t btAdvState = BT_ADV_STATE_OFF;
-static volatile uint8_t btAdvNonConnectable = 0;
+static volatile uint8_t btAdvStateWrong = 0;
 /* Ticks left until advertising may be started or restarted. Held while a host
  * is connected, when the module may advertise as non-connectable and still
  * recover by itself. */
@@ -471,7 +482,7 @@ static void btBumpModuleEpoch(void)
   btModuleRestartInAdvStart = 0;
   btAdvStartSteps = NULL;
   btAdvState = BT_ADV_STATE_OFF;
-  btAdvNonConnectable = 0;
+  btAdvStateWrong = 0;
   __set_PRIMASK(primask);
 }
 
@@ -742,19 +753,20 @@ static uint8_t btBootStagesFirstBoot[] = { WAIT_FOR_BOOT_STAGE1, WAIT_FOR_BOOT_S
 #if USE_GET_SET_ADV_PARAM
   GET_ADVERTISING_PARAMETERS, SET_ADVERTISING_PARAMETERS,
 #endif
-  GET_CONN_PARAMETERS, SET_CONN_PARAMETERS, GET_SECURITY_PARAMETERS,
-  SET_SECURITY_PARAMETERS, GET_PIN_CODE, SET_PIN_CODE, SET_CYSPP_PACKETIZATION,
-  /* Advertising is started later, from btBootStagesStartAdvertising */
+  GET_CONN_PARAMETERS, SET_CONN_PARAMETERS, GET_SECURITY_PARAMETERS, SET_SECURITY_PARAMETERS,
+  GET_PIN_CODE, SET_PIN_CODE, SET_CYSPP_PACKETIZATION, START_BT_ADVERTISING,
+  /* BLE advertising is started later, from btBootStagesStartBleAdvertising */
   FINISH };
 
-/* DEV-1824: the end of the first-boot sequence, run from the main loop by
- * BT_serviceDeferredAdvStart() */
-static uint8_t btBootStagesStartAdvertising[] = { START_BLE_ADVERTISING_STAGE1,
-  START_BLE_ADVERTISING_STAGE2, START_BT_ADVERTISING, FINISH };
-#define BT_START_ADV_IDX_AFTER_BLE 2U
+/* DEV-1824: run from the main loop by BT_serviceDeferredAdvStart() once the
+ * module has had time to calibrate its oscillator, unless BLE is off */
+static uint8_t btBootStagesStartBleAdvertising[]
+    = { START_BLE_ADVERTISING_STAGE1, START_BLE_ADVERTISING_STAGE2, FINISH };
+#define BT_START_BLE_ADV_IDX_FINISH 2U
 
 /* DEV-1832: run from the same place, when BLE advertising has become
- * non-connectable */
+ * non-connectable, or is on although BLE is off. The start steps do nothing
+ * while BLE is off. */
 static uint8_t btBootStagesRestartBleAdvertising[]
     = { STOP_BLE_ADVERTISING_STAGE1, STOP_BLE_ADVERTISING_STAGE2,
         START_BLE_ADVERTISING_STAGE1, START_BLE_ADVERTISING_STAGE2, FINISH };
@@ -762,7 +774,14 @@ static uint8_t btBootStagesRestartBleAdvertising[]
 
 static uint8_t btBootStagesSubsequentBoot[] = { WAIT_FOR_BOOT_STAGE1,
   WAIT_FOR_BOOT_STAGE2, /* PING,*/
-  ENTER_BINARY_MODE, GET_SECURITY_PARAMETERS,
+  ENTER_BINARY_MODE,
+  /* The module starts advertising over BLE by itself each time it boots. It
+   * stops here for good if BLE is off, as it is in SD sync, and otherwise until
+   * btBootStagesStartBleAdvertising runs. Only the reply is waited for, not the
+   * change of state, so that a module that is not advertising cannot hold up a
+   * sync. It has to come before SET_SECURITY_PARAMETERS, which falls through to
+   * the steps below it in btInitCommands() when it has nothing to set. */
+  STOP_BLE_ADVERTISING_STAGE1, GET_SECURITY_PARAMETERS,
   SET_SECURITY_PARAMETERS, //Any command to get module into binary command mode. Added set, get security parameters here to get SD sync working
   FINISH };
 
@@ -949,9 +968,9 @@ void btInitCommands(void)
         btTransparentMode ? "transparent bridge" : "SPP_SEND framing",
         (unsigned long) rsp_system_query_firmware_version.app,
         btModuleBuildTag[0] ? ", build " : "", btModuleBuildTag);
-    if (btInitCmdsSteps == &btBootStagesFirstBoot[0])
+    if (!btFactoryResetCmdsRunning && ShimBt_isBleCurrentlyEnabled())
     {
-      btAdvStartSteps = &btBootStagesStartAdvertising[0];
+      btAdvStartSteps = &btBootStagesStartBleAdvertising[0];
       btAdvStartAttemptsLeft = BT_ADV_START_ATTEMPTS;
       btAdvStartCountdown = BT_ADV_START_DELAY_TICKS;
     }
@@ -1716,8 +1735,8 @@ void btInitCommands(void)
   }
 }
 
-/* Called every 100 ms from the blink timer interrupt, for the advertising start
- * after power-on (DEV-1824) and the restart (DEV-1832). Only counts;
+/* Called every 100 ms from the blink timer interrupt, for the start of BLE
+ * advertising (DEV-1824) and its restart (DEV-1832). Only counts;
  * BT_serviceDeferredAdvStart() does the work. */
 void BT_advStartTick(void)
 {
@@ -1749,7 +1768,7 @@ void BT_advStartTick(void)
     }
   }
   if (btAdvStartDue || btAdvStartRunning
-      || (btAdvNonConnectable && (btAdvRestartCountdown == 0U))
+      || (btAdvStateWrong && (btAdvRestartCountdown == 0U))
       || (btAdvStartFailed && (btAdvStartFailedTicks == 0U)))
   {
     /* Wake the main loop, which may be in sleep-on-exit */
@@ -1767,6 +1786,18 @@ static bool BT_hasHostConnected(void)
   return shimmerStatus.btConnected
       || (btTransparentMode && btAdvStartPinWasHigh
           && (HAL_GPIO_ReadPin(BT_CONNECTION_GPIO_Port, BT_CONNECTION_Pin) == GPIO_PIN_RESET));
+}
+
+/* The two cases are described at BT_ADV_STATE_OFF. */
+static bool BT_isAdvStateWrong(void)
+{
+  if (!ShimBt_isBleCurrentlyEnabled())
+  {
+    return (btAdvState != BT_ADV_STATE_OFF) && !shimmerStatus.sdSyncEnabled;
+  }
+  return (btAdvStartSteps != NULL)
+      && ((btAdvState == BT_ADV_STATE_NON_CONNECTABLE_HIGH_DUTY)
+          || (btAdvState == BT_ADV_STATE_NON_CONNECTABLE_LOW_DUTY));
 }
 
 /* Puts off a start or restart of advertising for at least this many ticks. */
@@ -1825,9 +1856,9 @@ static uint8_t BT_advStartFirstStepIdx(void)
   {
     return 0;
   }
-  if (btAdvStartSteps == &btBootStagesStartAdvertising[0])
+  if (btAdvStartSteps == &btBootStagesStartBleAdvertising[0])
   {
-    return (btAdvState != BT_ADV_STATE_OFF) ? BT_START_ADV_IDX_AFTER_BLE : 0U;
+    return (btAdvState != BT_ADV_STATE_OFF) ? BT_START_BLE_ADV_IDX_FINISH : 0U;
   }
   return (btAdvState == BT_ADV_STATE_OFF) ? BT_RESTART_ADV_IDX_AFTER_STOP : 0U;
 }
@@ -1860,20 +1891,20 @@ static void BT_rebootAfterFailedAdvStart(void)
   }
 }
 
-/* DEV-1824: starts advertising once it is due. Called from the main loop, which
- * only runs once the boot sequence has finished. It does not block: the
+/* DEV-1824: starts BLE advertising once it is due. Called from the main loop,
+ * which only runs once the boot sequence has finished. It does not block: the
  * module's replies step the list on, as they do at boot.
  *
  * At boot a missed reply ends in btCommWithDiffBaudRates() restarting the
  * module. Here a missed reply is skipped, which keeps a problem with BLE from
  * costing Classic as well, and the list is run again when it ends. If that does
  * not help either, the MCU reboots: a unit that never advertises cannot be
- * reached over Bluetooth.
+ * reached over BLE.
  *
- * Nothing is sent while a host is connected, which it can be if the first run
- * got BLE going but missed the reply, or over Classic during a restart: the
- * module takes what the MCU sends as data for the host then. The rest waits
- * until the link is down. */
+ * Nothing is sent while a host is connected, which it can be over Classic from
+ * the end of boot, or over BLE if the first run got it going but missed the
+ * reply: the module takes what the MCU sends as data for the host then. The
+ * rest waits until the link is down. */
 void BT_serviceDeferredAdvStart(void)
 {
   if (btAdvStartSucceeded)
@@ -1919,10 +1950,10 @@ void BT_serviceDeferredAdvStart(void)
   }
 
   /* DEV-1832: a start that is still owed goes first */
-  if (btAdvNonConnectable && (btAdvRestartCountdown == 0U) && !btAdvStartDue && !btAdvStartRunning)
+  if (btAdvStateWrong && (btAdvRestartCountdown == 0U) && !btAdvStartDue && !btAdvStartRunning)
   {
-    printf("BLE advertising is non-connectable, restarting it\r\n");
-    btAdvNonConnectable = 0;
+    printf("BLE advertising state %u is wrong, correcting it\r\n", (unsigned int) btAdvState);
+    btAdvStateWrong = 0;
     btAdvStartSteps = &btBootStagesRestartBleAdvertising[0];
     btAdvStartAttemptsLeft = BT_ADV_START_ATTEMPTS;
     btAdvStartIsRerun = 0;
@@ -2198,10 +2229,8 @@ void ezsHandlerShimmer(ezs_packet_t *packet)
     printf("\r\n");
 #endif
     btAdvState = packet->payload.evt_gap_adv_state_changed.state;
-    btAdvNonConnectable = (btAdvStartSteps != NULL)
-        && ((btAdvState == BT_ADV_STATE_NON_CONNECTABLE_HIGH_DUTY)
-            || (btAdvState == BT_ADV_STATE_NON_CONNECTABLE_LOW_DUTY));
-    if (btAdvNonConnectable)
+    btAdvStateWrong = BT_isAdvStateWrong();
+    if (btAdvStateWrong)
     {
       BT_holdAdvStart(BT_ADV_RESTART_DELAY_TICKS);
     }

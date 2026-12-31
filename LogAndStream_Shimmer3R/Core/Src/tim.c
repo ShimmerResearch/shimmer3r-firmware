@@ -454,7 +454,7 @@ static void ledBlinkTimerCallback(struct __TIM_HandleTypeDef *htim)
 
   LogAndStream_blinkTimerCommon();
 
-  /* DEV-1824: counts down to the start of Bluetooth advertising */
+  /* DEV-1824: counts down to the start of BLE advertising */
   BT_advStartTick();
 }
 
